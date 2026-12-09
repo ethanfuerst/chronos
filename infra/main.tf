@@ -54,6 +54,7 @@ resource "digitalocean_droplet" "chronos" {
   tags       = [digitalocean_tag.chronos.name]
   backups    = true
   monitoring = true
+  user_data  = file("${path.module}/cloud-init.yaml")
 
   backup_policy {
     plan    = "weekly"
