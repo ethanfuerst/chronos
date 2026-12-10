@@ -1,17 +1,14 @@
 # Terraform review and recovery
 
-The production workflow uses the `chronos-production` concurrency group and the Spaces state lock. Configure both `terraform-production` and `terraform-destructive` for deployments from `main` only. Require the operator's review in `terraform-destructive`, allow self-review for a sole operator, and disable admin bypass where supported. Store the scoped credentials in environment secrets and keep their originals in 1Password. Store the state bucket and key, SSH key fingerprint, and optional bootstrap CIDR as environment secrets so GitHub masks them in job logs. Set `DO_REGION` and `SPACES_REGION` as environment variables. Keep the private, versioned state bucket outside this Terraform configuration. Grant the scoped Spaces key bucket listing and object read, write, and delete so Terraform can manage state and its `.tflock` object.
+See the [provisioning guide](provisioning.md) for account setup, GitHub environment protection, and state and lock recovery commands.
 
 ## Review a destructive plan privately
 
-Use an operator-coordinated window with no production Terraform or container deployment running or queued. Use the approved `main` revision, Terraform 1.14.9, the production input variables, and the same private backend settings and credentials as CI. Set `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `DIGITALOCEAN_TOKEN` through 1Password. Supply the bucket, key, and HTTPS Spaces endpoint in a private backend config file. Run from `infra/` in a private terminal with tracing disabled.
+Use the [private backend setup](provisioning.md#recover-state-or-a-stale-lock) to enter the operator-coordinated window and initialize Terraform from the approved `main` revision. Continue in the same private Bash session in `infra/`.
+
+Treat GitHub workflow logs, artifacts, pull requests, and commit history as public. Share only sanitized action counts and run status in those places. Keep raw plans, state, and review output in the private workspace.
 
 ```bash
-umask 077
-private_dir=$(mktemp -d)
-trap 'rm -rf -- "$private_dir"' EXIT
-export TF_DATA_DIR="$private_dir/terraform-data"
-terraform init -input=false -lockfile=readonly -backend-config=/private/path/spaces.tfbackend
 terraform plan -input=false -lock-timeout=2m -out="$private_dir/review.tfplan"
 terraform show "$private_dir/review.tfplan"
 terraform show -json "$private_dir/review.tfplan" > "$private_dir/review.json"
