@@ -1,0 +1,69 @@
+name: Terraform
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'infra/**'
+      - '.github/workflows/terraform.yaml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Terraform operation
+        type: choice
+        options: [plan-only, apply, destructive-apply]
+        default: plan-only
+        required: true
+      expected_commit:
+        description: Reviewed main commit SHA for destructive apply
+        type: string
+      expected_actions_sha256:
+        description: Privately computed resource action digest for destructive apply
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  TERRAFORM_VERSION: '1.14.9'
+
+defaults:
+  run:
+    working-directory: infra
+
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'chronos-production' || format('terraform-{0}', github.run_id) }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  terraform:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.mode == 'destructive-apply' && 'terraform-destructive' || 'terraform-production' }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Plan and apply
+        env:
+          TF_IN_AUTOMATION: 'true'
+          TF_MODE: ${{ inputs.mode || 'apply' }}
+          TF_EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          TF_EXPECTED_ACTIONS_SHA256: ${{ inputs.expected_actions_sha256 }}
+          DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.SPACES_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SPACES_SECRET_ACCESS_KEY }}
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          TF_STATE_KEY: ${{ secrets.TF_STATE_KEY }}
+          SPACES_REGION: ${{ vars.SPACES_REGION }}
+          TF_VAR_region: ${{ vars.DO_REGION }}
+          TF_VAR_ssh_key_fingerprint: ${{ secrets.SSH_KEY_FINGERPRINT }}
+          TF_VAR_bootstrap_ssh_cidr: ${{ secrets.BOOTSTRAP_SSH_CIDR }}
+        run: bash terraform-production.sh
