@@ -72,6 +72,12 @@ resource "digitalocean_droplet" "chronos" {
     hour    = 4
   }
 
+  lifecycle {
+    # The provider infers this flag from an incomplete feature list.
+    # The production plan gate checks the backup policy API directly.
+    ignore_changes = [backups]
+  }
+
   # Create the firewall before launching the tagged Droplet.
   depends_on = [digitalocean_firewall.chronos]
 }
