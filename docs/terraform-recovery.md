@@ -1,10 +1,10 @@
 # Terraform review and recovery
 
-See the [provisioning guide](provisioning.md) for account setup, GitHub environment protection, and state and lock recovery commands.
+See the [infrastructure inventory](provisioning.md) for the host, state backend and deployment environments.
 
 ## Review a destructive plan privately
 
-Use the [private backend setup](provisioning.md#recover-state-or-a-stale-lock) to enter the operator-coordinated window and initialize Terraform from the approved `main` revision. Continue in the same private Bash session in `infra/`.
+Coordinate a recovery window with the operator and pause deployments. Use the private setup guide to initialize the production backend from the approved `main` revision. Continue in the same Bash session in `infra/` with `private_dir` set to the private temporary directory.
 
 Treat GitHub workflow logs, artifacts, pull requests, and commit history as public. Share only sanitized action counts and run status in those places. Keep raw plans, state, and review output in the private workspace.
 
