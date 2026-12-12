@@ -62,18 +62,23 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          require_private() {
+            local visibility
+            visibility=$(gh api "users/$GITHUB_REPOSITORY_OWNER/packages/container/$1" --jq .visibility)
+            [[ "$visibility" == private ]] || { echo "Sample package must be private."; exit 1; }
+          }
           for target in infrastructure sample; do
             image="ghcr.io/${GITHUB_REPOSITORY,,}"
             if [[ "$target" == sample ]]; then
               [[ "$ENABLE_SAMPLE" == true ]] || continue
-              image+="-smoke"
+              image+="-smoke-private"
+              require_private "${image##*/}"
             fi
             docker buildx build --target "$target" --push --tag "$image:$GITHUB_SHA" \
               --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               --metadata-file "$RUNNER_TEMP/$target.json" .
             if [[ "$target" == sample ]]; then
-              visibility=$(gh api "users/$GITHUB_REPOSITORY_OWNER/packages/container/${image##*/}" --jq .visibility)
-              [[ "$visibility" == private ]] || { echo "Sample package must be private."; exit 1; }
+              require_private "${image##*/}"
             fi
             digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/$target.json")
             [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
