@@ -27,16 +27,6 @@ resource "digitalocean_firewall" "chronos" {
   name = "chronos"
   tags = [digitalocean_tag.chronos.name]
 
-  dynamic "inbound_rule" {
-    for_each = var.bootstrap_ssh_cidr == null ? [] : [var.bootstrap_ssh_cidr]
-
-    content {
-      protocol         = "tcp"
-      port_range       = "22"
-      source_addresses = [inbound_rule.value]
-    }
-  }
-
   outbound_rule {
     protocol              = "tcp"
     port_range            = "1-65535"

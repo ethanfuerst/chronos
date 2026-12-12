@@ -24,9 +24,6 @@ esac
    -n "$DIGITALOCEAN_TOKEN" && -n "$TF_VAR_region" && -n "$TF_VAR_ssh_key_fingerprint" ]] ||
   fail 'Required Terraform environment settings are missing or invalid.'
 
-if [[ -z "${TF_VAR_bootstrap_ssh_cidr:-}" ]]; then
-  unset TF_VAR_bootstrap_ssh_cidr
-fi
 unset TF_LOG TF_LOG_CORE TF_LOG_PROVIDER TF_LOG_PATH
 
 private_dir=$(mktemp -d)

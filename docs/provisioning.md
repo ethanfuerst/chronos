@@ -17,7 +17,7 @@ The [Terraform configuration](../infra/main.tf) defines three DigitalOcean resou
 | Resource | Configuration |
 | --- | --- |
 | Droplet | Ubuntu 24.04 LTS, Basic, 1 vCPU, 2 GB RAM, monitoring and weekly backups. |
-| Firewall | Blocks inbound traffic by default. An optional temporary rule allows SSH from one workstation IPv4 address. |
+| Firewall | Blocks all public inbound connections. Operators use OpenSSH over Tailscale. |
 | Tag | Associates the Droplet with the firewall. |
 
 [Cloud-init](../infra/cloud-init.yaml) installs Docker Engine, Docker Compose and Tailscale. Docker retains up to three 10 MB log files per container with the local logging driver.
