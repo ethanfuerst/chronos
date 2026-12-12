@@ -31,7 +31,7 @@ jobs:
       - name: Check locked builds and Compose configuration
         env:
           DAGSTER_IMAGE: chronos-runtime:ci
-          SAMPLE_IMAGE: chronos-sample:ci
+          SAMPLE_IMAGE: chronos-smoke:ci
           POSTGRES_PASSWORD: local-ci
         run: |
           docker build -t "$DAGSTER_IMAGE" .
@@ -66,11 +66,15 @@ jobs:
             image="ghcr.io/${GITHUB_REPOSITORY,,}"
             if [[ "$target" == sample ]]; then
               [[ "$ENABLE_SAMPLE" == true ]] || continue
-              image+="-sample"
+              image+="-smoke"
             fi
             docker buildx build --target "$target" --push --tag "$image:$GITHUB_SHA" \
               --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               --metadata-file "$RUNNER_TEMP/$target.json" .
+            if [[ "$target" == sample ]]; then
+              visibility=$(gh api "users/$GITHUB_REPOSITORY_OWNER/packages/container/${image##*/}" --jq .visibility)
+              [[ "$visibility" == private ]] || { echo "Sample package must be private."; exit 1; }
+            fi
             digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/$target.json")
             [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
             echo "$target=$image@$digest" >> "$GITHUB_OUTPUT"
