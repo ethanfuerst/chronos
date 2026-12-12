@@ -4,6 +4,7 @@ import json
 import os
 import sys
 from collections import Counter
+from http.client import HTTPException, HTTPSConnection
 
 SAFE_ACTIONS = {
     ('no-op',): 'no-op',
@@ -19,6 +20,39 @@ DESTRUCTIVE_ACTIONS = {
     ('create', 'forget'): 'replace/forget',
 }
 ACTIONS = SAFE_ACTIONS | DESTRUCTIVE_ACTIONS
+
+
+def verify_backups(resource):
+    if resource['address'] != 'digitalocean_droplet.chronos':
+        return
+    change = resource['change']
+    if change['actions'] not in (['no-op'], ['update']):
+        return
+
+    droplet_id = change['before']['id']
+    if not isinstance(droplet_id, str) or not droplet_id.isdecimal():
+        raise ValueError
+
+    connection = HTTPSConnection('api.digitalocean.com', timeout=15)
+    try:
+        connection.request(
+            'GET',
+            f'/v2/droplets/{droplet_id}/backups/policy',
+            headers={'Authorization': 'Bearer ' + os.environ['DIGITALOCEAN_TOKEN']},
+        )
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError
+        policy = json.load(response)['policy']
+    finally:
+        connection.close()
+
+    (expected,) = change['after']['backup_policy']
+    actual = policy['backup_policy']
+    if policy['backup_enabled'] is not True or any(
+        actual[key] != expected[key] for key in ('plan', 'weekday', 'hour')
+    ):
+        sys.exit('Droplet backups are disabled or the schedule differs from Terraform.')
 
 
 def action_set(plan):
@@ -132,6 +166,12 @@ def main():
         not destructive or digest != os.environ.get('TF_EXPECTED_ACTIONS_SHA256')
     ):
         sys.exit('Terraform actions differ from the destructive approval.')
+
+    try:
+        for resource in plan.get('resource_changes', []):
+            verify_backups(resource)
+    except (HTTPException, OSError, KeyError, TypeError, ValueError, RecursionError):
+        sys.exit('Could not verify the Droplet backup policy.')
 
 
 if __name__ == '__main__':
