@@ -1,4 +1,5 @@
 name: Terraform
+run-name: Terraform ${{ inputs.mode || 'apply' }}
 
 on:
   push:

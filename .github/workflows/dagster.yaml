@@ -1,0 +1,99 @@
+name: Dagster
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - dagster/**
+      - deploy/**
+      - Dockerfile
+      - .dockerignore
+      - pyproject.toml
+      - uv.lock
+      - .github/workflows/dagster.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      runtime: ${{ steps.images.outputs.infrastructure }}
+      sample: ${{ steps.images.outputs.sample }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - id: images
+        name: Publish locked images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENABLE_SAMPLE: ${{ vars.ENABLE_SAMPLE }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for target in infrastructure sample; do
+            image="ghcr.io/${GITHUB_REPOSITORY,,}"
+            if [[ "$target" == sample ]]; then
+              [[ "$ENABLE_SAMPLE" == true ]] || continue
+              image+="-sample"
+            fi
+            docker buildx build --target "$target" --push --tag "$image:$GITHUB_SHA" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --metadata-file "$RUNNER_TEMP/$target.json" .
+            digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/$target.json")
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            echo "$target=$image@$digest" >> "$GITHUB_OUTPUT"
+          done
+
+  deploy:
+    needs: publish
+    environment: dagster-production
+    runs-on: ubuntu-latest
+    concurrency:
+      group: chronos-production
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify Terraform applied the current infrastructure
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/check-infrastructure.py
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_CLIENT_SECRET }}
+          tags: tag:chronos-deploy
+      - name: Deploy over private SSH
+        env:
+          RUNTIME_IMAGE: ${{ needs.publish.outputs.runtime }}
+          SAMPLE_IMAGE: ${{ needs.publish.outputs.sample }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          tar -cf - dagster deploy | ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" -i "$RUNNER_TEMP/key" root@chronos \
+            "set -eu; umask 077; mkdir -p /opt/chronos; release=\$(mktemp -d /opt/chronos/release.XXXXXXXX); cd \"\$release\"; \
+             tar -xf -; bash deploy/install.sh '$GITHUB_SHA' '$RUNTIME_IMAGE' '$SAMPLE_IMAGE'" \
+            > "$RUNNER_TEMP/deploy.log" 2>&1 || { echo 'Private deployment failed.'; exit 1; }

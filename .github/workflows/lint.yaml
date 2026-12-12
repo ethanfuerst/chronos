@@ -10,6 +10,26 @@ permissions:
   contents: read
 
 jobs:
+  runtime:
+    name: Build Dagster images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - name: Check locked builds and Compose configuration
+        env:
+          DAGSTER_IMAGE: chronos-runtime:ci
+          SAMPLE_IMAGE: chronos-sample:ci
+          POSTGRES_PASSWORD: local-ci
+        run: |
+          docker build -t "$DAGSTER_IMAGE" .
+          docker build --target sample -t "$SAMPLE_IMAGE" .
+          docker compose -f dagster/compose.yaml config -q
+          docker compose -f dagster/compose.yaml -f dagster/compose.sample.yaml config -q
+
   pre-commit:
     name: Run pre-commit hooks
     runs-on: ubuntu-latest
