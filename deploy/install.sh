@@ -9,7 +9,7 @@ sample=$3
 [[ $runtime =~ ^ghcr\.io/[a-z0-9_-]+/chronos@sha256:[a-f0-9]{64}$ ]]
 compose=(docker compose --env-file /etc/chronos/runtime.env --env-file images.env -f dagster/compose.yaml)
 if [[ -n $sample ]]; then
-  [[ $sample =~ ^ghcr\.io/[a-z0-9_-]+/chronos-smoke@sha256:[a-f0-9]{64}$ ]]
+  [[ $sample =~ ^ghcr\.io/[a-z0-9_-]+/chronos-smoke-private@sha256:[a-f0-9]{64}$ ]]
   compose+=(-f dagster/compose.sample.yaml)
 fi
 
