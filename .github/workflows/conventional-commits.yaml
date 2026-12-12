@@ -1,0 +1,103 @@
+name: Conventional Commits
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  validate:
+    name: Validate PR title and commits
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate Conventional Commits
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+
+          header = re.compile(r"[A-Za-z][A-Za-z0-9-]*(?:\([^\s():]+\))?!?: \S.*")
+          expected = "Expected type(scope)!: description (scope and ! are optional)."
+
+          query = """
+          query($id: ID!, $cursor: String) {
+            node(id: $id) {
+              ... on PullRequest {
+                title
+                headRefOid
+                baseRefOid
+                commits(first: 100, after: $cursor) {
+                  totalCount
+                  pageInfo { hasNextPage endCursor }
+                  nodes { commit { oid message } }
+                }
+              }
+            }
+          }
+          """
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+          head = event["head"]["sha"]
+          cursor = None
+          cursors = set()
+          commits = {}
+          snapshot = None
+          while True:
+              request = Request(
+                  os.environ["GITHUB_GRAPHQL_URL"],
+                  data=json.dumps({
+                      "query": query,
+                      "variables": {"id": event["node_id"], "cursor": cursor},
+                  }).encode(),
+                  headers={
+                      "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+                      "Content-Type": "application/json",
+                  },
+              )
+              with urlopen(request, timeout=30) as response:
+                  result = json.load(response)
+              if result.get("errors") or not result.get("data", {}).get("node"):
+                  raise SystemExit("Could not retrieve PR commits from GitHub.")
+
+              pr = result["data"]["node"]
+              page = pr["commits"]
+              current = (pr["title"], pr["baseRefOid"], page["totalCount"])
+              if pr["headRefOid"] != head or (snapshot is not None and current != snapshot):
+                  raise SystemExit("The pull request changed while retrieving its commits.")
+              snapshot = current
+
+              for node in page["nodes"]:
+                  commit = node["commit"]
+                  commits[commit["oid"]] = commit["message"]
+
+              if not page["pageInfo"]["hasNextPage"]:
+                  break
+              cursor = page["pageInfo"]["endCursor"]
+              if not cursor or cursor in cursors:
+                  raise SystemExit("Could not paginate through all PR commits.")
+              cursors.add(cursor)
+
+          title, _, total = snapshot
+          if len(commits) != total or head not in commits:
+              raise SystemExit(f"Incomplete PR commit list. Retrieved {len(commits)} of {total} commits.")
+
+          failed = False
+          if not header.fullmatch(title):
+              print(f"Invalid PR title {ascii(title)}. {expected}")
+              failed = True
+          for sha, message in commits.items():
+              lines = message.replace("\r\n", "\n").rstrip("\n").split("\n")
+              if not header.fullmatch(lines[0]) or (len(lines) > 1 and lines[1]):
+                  print(f"Invalid commit {sha}. {expected} Separate any body or footer with a blank line.")
+                  failed = True
+          raise SystemExit(1 if failed else 0)
+          PY
