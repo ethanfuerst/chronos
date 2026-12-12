@@ -66,5 +66,4 @@ jobs:
           SPACES_REGION: ${{ vars.SPACES_REGION }}
           TF_VAR_region: ${{ vars.DO_REGION }}
           TF_VAR_ssh_key_fingerprint: ${{ secrets.SSH_KEY_FINGERPRINT }}
-          TF_VAR_bootstrap_ssh_cidr: ${{ secrets.BOOTSTRAP_SSH_CIDR }}
         run: bash terraform-production.sh

@@ -2,6 +2,10 @@
 
 See the [infrastructure inventory](provisioning.md) for the host, state backend and deployment environments.
 
+## Recover host access
+
+Use the private Tailscale connection for routine access. If a rebuild requires public SSH, restore a temporary firewall rule through a reviewed change limited to one authorized workstation’s current IPv4 `/32`. Keep the address in a protected environment secret. Verify a fresh private SSH connection before removing the secret and closing the rule through a second reviewed change.
+
 ## Review a destructive plan privately
 
 Coordinate a recovery window with the operator and pause deployments. Use the private setup guide to initialize the production backend from the approved `main` revision. Continue in the same Bash session in `infra/` with `private_dir` set to the private temporary directory.
