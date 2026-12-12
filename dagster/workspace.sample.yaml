@@ -1,0 +1,5 @@
+load_from:
+  - grpc_server:
+      host: sample
+      port: 4000
+      location_name: sample

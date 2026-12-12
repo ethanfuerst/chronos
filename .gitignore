@@ -19,3 +19,10 @@ id_ed25519
 id_rsa
 
 /docs/plans/
+*.dump
+*.sql
+*.sql.gz
+*.tar.gz
+*.tar.zst
+.venv/
+__pycache__/

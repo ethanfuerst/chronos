@@ -1,0 +1,10 @@
+[Unit]
+Description=Remove expired Dagster compute logs
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/chronos/current
+ExecStart=/usr/bin/flock /run/chronos.lock /usr/bin/docker compose --env-file /etc/chronos/runtime.env --env-file images.env -f dagster/compose.yaml exec -T daemon python -
+StandardInput=file:/opt/chronos/current/deploy/cleanup.py

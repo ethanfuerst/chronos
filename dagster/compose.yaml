@@ -1,0 +1,57 @@
+name: chronos
+
+x-runtime: &runtime
+  image: ${DAGSTER_IMAGE:?Set DAGSTER_IMAGE}
+  environment:
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    DAGSTER_NETWORK: ${COMPOSE_PROJECT_NAME}_default
+  volumes:
+    - compute_logs:/var/log/dagster
+  restart: unless-stopped
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dagster
+      POSTGRES_DB: dagster
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "dagster"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  webserver:
+    <<: *runtime
+    command: ["dagster-webserver", "-h", "0.0.0.0", "-p", "3000", "-w", "workspace.yaml"]
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3000/server_info', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 6
+
+  daemon:
+    <<: *runtime
+    command: ["dagster-daemon", "run", "-w", "workspace.yaml"]
+    volumes:
+      - compute_logs:/var/log/dagster
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "dagster-daemon", "liveness-check"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+
+volumes:
+  database:
+  compute_logs:
+    name: chronos_compute_logs

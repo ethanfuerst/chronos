@@ -1,0 +1,8 @@
+*
+!pyproject.toml
+!uv.lock
+!dagster/
+dagster/*
+!dagster/dagster.yaml
+!dagster/workspace.yaml
+!dagster/sample.py
