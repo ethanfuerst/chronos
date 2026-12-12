@@ -1,0 +1,13 @@
+[Unit]
+Description=Encrypt and upload Dagster PostgreSQL backup
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/chronos/backup.env
+ExecStart=/usr/bin/flock -w 600 /run/chronos.lock /bin/bash /opt/chronos/current/deploy/backup.sh
+PrivateTmp=true
+UMask=0077
+TimeoutStartSec=1h

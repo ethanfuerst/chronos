@@ -1,8 +1,8 @@
 services:
-  sample:
+  sample: &sample
     image: ${SAMPLE_IMAGE:?Set SAMPLE_IMAGE}
     restart: unless-stopped
-    environment:
+    environment: &sample_env
       DAGSTER_CURRENT_IMAGE: ${SAMPLE_IMAGE}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       DAGSTER_NETWORK: ${COMPOSE_PROJECT_NAME}_default
@@ -12,16 +12,20 @@ services:
       timeout: 15s
       retries: 5
 
-  webserver:
+  control:
+    <<: *sample
+    image: ${CONTROL_IMAGE:?Set CONTROL_IMAGE}
+    environment:
+      <<: *sample_env
+      DAGSTER_CURRENT_IMAGE: ${CONTROL_IMAGE}
+
+  webserver: &workspace
     volumes:
       - ./workspace.sample.yaml:/opt/chronos/workspace.yaml:ro
     depends_on:
       sample:
+        condition: service_healthy
+      control:
         condition: service_healthy
 
-  daemon:
-    volumes:
-      - ./workspace.sample.yaml:/opt/chronos/workspace.yaml:ro
-    depends_on:
-      sample:
-        condition: service_healthy
+  daemon: *workspace

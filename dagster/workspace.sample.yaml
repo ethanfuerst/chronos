@@ -3,3 +3,7 @@ load_from:
       host: sample
       port: 4000
       location_name: sample
+  - grpc_server:
+      host: control
+      port: 4000
+      location_name: control

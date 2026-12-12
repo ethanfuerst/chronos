@@ -13,6 +13,19 @@ on:
       - uv.lock
       - .github/workflows/dagster.yaml
   workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        options: [runtime, publish, deploy, rollback]
+        default: runtime
+        required: true
+      location:
+        type: choice
+        options: [sample, control]
+        default: sample
+      image:
+        description: Approved full image reference with sha256 digest for deploy
+        type: string
 
 permissions:
   contents: read
@@ -32,6 +45,7 @@ jobs:
         env:
           DAGSTER_IMAGE: chronos-runtime:ci
           SAMPLE_IMAGE: chronos-smoke:ci
+          CONTROL_IMAGE: chronos-smoke:ci
           POSTGRES_PASSWORD: local-ci
         run: |
           docker build -t "$DAGSTER_IMAGE" .
@@ -59,16 +73,37 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ENABLE_SAMPLE: ${{ vars.ENABLE_SAMPLE }}
+          OPERATION: ${{ inputs.operation || 'runtime' }}
+          LOCATION: ${{ inputs.location }}
+          IMAGE: ${{ inputs.image }}
         run: |
           set -euo pipefail
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          if [[ $OPERATION != runtime ]]; then
+            [[ $ENABLE_SAMPLE == true && ( $LOCATION == sample || $LOCATION == control ) ]]
+          fi
           require_private() {
             local visibility
             visibility=$(gh api "users/$GITHUB_REPOSITORY_OWNER/packages/container/$1" --jq .visibility)
             [[ "$visibility" == private ]] || { echo "Sample package must be private."; exit 1; }
           }
-          for target in infrastructure sample; do
-            image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          case "$OPERATION" in
+            runtime) targets=(infrastructure sample) ;;
+            publish) targets=(sample) ;;
+            deploy|rollback)
+              require_private "${repository##*/}-smoke-private"
+              if [[ $OPERATION == deploy ]]; then
+                [[ ${IMAGE%@*} == "$repository-smoke-private" && ${IMAGE#*@} =~ ^sha256:[a-f0-9]{64}$ ]]
+                echo "sample=$IMAGE" >> "$GITHUB_OUTPUT"
+              else
+                echo 'sample=rollback' >> "$GITHUB_OUTPUT"
+              fi
+              exit 0 ;;
+            *) exit 1 ;;
+          esac
+          printf '%s\n' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for target in "${targets[@]}"; do
+            image=$repository
             if [[ "$target" == sample ]]; then
               [[ "$ENABLE_SAMPLE" == true ]] || continue
               image+="-smoke-private"
@@ -114,6 +149,7 @@ jobs:
           tags: tag:chronos-deploy
       - name: Deploy over private SSH
         env:
+          LOCATION: ${{ inputs.location }}
           RUNTIME_IMAGE: ${{ needs.publish.outputs.runtime }}
           SAMPLE_IMAGE: ${{ needs.publish.outputs.sample }}
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -123,8 +159,17 @@ jobs:
           umask 077
           printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/key"
           printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
-          tar -cf - dagster deploy | ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" -i "$RUNNER_TEMP/key" root@chronos \
-            "set -eu; umask 077; mkdir -p /opt/chronos; release=\$(mktemp -d /opt/chronos/release.XXXXXXXX); cd \"\$release\"; \
-             tar -xf -; bash deploy/install.sh '$GITHUB_SHA' '$RUNTIME_IMAGE' '$SAMPLE_IMAGE'" \
-            > "$RUNNER_TEMP/deploy.log" 2>&1 || { echo 'Private deployment failed.'; exit 1; }
+          ssh_args=(-o BatchMode=yes -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" -i "$RUNNER_TEMP/key" root@chronos)
+          # Expand validated image references on the runner.
+          # shellcheck disable=SC2029
+          if [[ -z $RUNTIME_IMAGE ]]; then
+            [[ $LOCATION == sample || $LOCATION == control ]]
+            [[ $SAMPLE_IMAGE == rollback || $SAMPLE_IMAGE =~ ^ghcr\.io/[a-z0-9_-]+/chronos-smoke-private@sha256:[a-f0-9]{64}$ ]]
+            command="bash /opt/chronos/current/deploy/location.sh '$LOCATION' '$SAMPLE_IMAGE'"
+            ssh "${ssh_args[@]}" "$command" > "$RUNNER_TEMP/deploy.log" 2>&1
+          else
+            command="set -eu; umask 077; mkdir -p /opt/chronos; release=\$(mktemp -d /opt/chronos/release.XXXXXXXX); cd \"\$release\"; \
+              tar -xf -; bash deploy/install.sh '$GITHUB_SHA' '$RUNTIME_IMAGE' '$SAMPLE_IMAGE'"
+            tar -cf - dagster deploy | ssh "${ssh_args[@]}" "$command" > "$RUNNER_TEMP/deploy.log" 2>&1
+          fi
