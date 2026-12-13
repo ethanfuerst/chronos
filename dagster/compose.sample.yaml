@@ -20,8 +20,6 @@ services:
       DAGSTER_CURRENT_IMAGE: ${CONTROL_IMAGE}
 
   webserver: &workspace
-    volumes:
-      - ./workspace.sample.yaml:/opt/chronos/workspace.yaml:ro
     depends_on:
       sample:
         condition: service_healthy

@@ -1,0 +1,7 @@
+services:
+  webserver:
+    volumes:
+      - ./workspace.active.yaml:/opt/chronos/workspace.yaml:ro
+  daemon:
+    volumes:
+      - ./workspace.active.yaml:/opt/chronos/workspace.yaml:ro

@@ -5,47 +5,76 @@ umask 077
 location=$1
 image=$2
 case "$location" in
-  sample|control) ;;
+  sample) key=SAMPLE_IMAGE; package='[a-z0-9_-]+/chronos-smoke-private' ;;
+  control) key=CONTROL_IMAGE; package='[a-z0-9_-]+/chronos-smoke-private' ;;
+  budgeting) key=BUDGETING_IMAGE; package='ethanfuerst/fiscal-pipeline-dagster-private' ;;
   *) exit 1 ;;
 esac
 
 exec 9>/run/chronos.lock
-flock -w 120 9
+flock -w 600 9
 cd /opt/chronos/current
-key=${location^^}_IMAGE
+# shellcheck source=deploy/compose.sh
+source deploy/compose.sh
 current=$(sed -n "s/^${key}=//p" images.env)
-repository=${current%@*}
-[[ $repository =~ ^ghcr\.io/[a-z0-9_-]+/chronos-smoke-private$ ]]
 if [[ $image == rollback ]]; then
   image=$(sed -n "s/^PREVIOUS_${key}=//p" images.env)
 fi
-for ref in "$current" "$image"; do
-  [[ ${ref%@*} == "$repository" && ${ref#*@} =~ ^sha256:[a-f0-9]{64}$ ]]
-done
+pattern="^ghcr\.io/$package@sha256:[a-f0-9]{64}$"
+[[ $image =~ $pattern ]] || exit 1
+if [[ -n $current ]]; then
+  [[ $current =~ $pattern && ${image%@*} == "${current%@*}" ]] || exit 1
+elif [[ $location != budgeting ]]; then
+  exit 1
+fi
 
-compose=(docker compose --env-file /etc/chronos/runtime.env -f dagster/compose.yaml -f dagster/compose.sample.yaml)
-start() {
-  "${compose[@]}" --env-file "$1" up -d --no-deps --wait --wait-timeout 180 "$location"
-}
 candidate=$(mktemp .images.XXXXXXXX)
-trap 'rm -- "$candidate"' EXIT
-sed "/^${key}=/d; /^PREVIOUS_${key}=/d" images.env > "$candidate"
-printf '%s=%s\nPREVIOUS_%s=%s\n' "$key" "$image" "$key" "$current" >> "$candidate"
+trap 'rm -f -- "$candidate" dagster/.workspace.next' EXIT
+cp images.env "$candidate"
+if [[ $image != "$current" ]]; then
+  sed "/^${key}=/d; /^PREVIOUS_${key}=/d" images.env > "$candidate"
+  printf '%s=%s\n' "$key" "$image" >> "$candidate"
+  if [[ -n $current ]]; then
+    printf 'PREVIOUS_%s=%s\n' "$key" "$current" >> "$candidate"
+  fi
+fi
+
 docker pull "$image"
-if ! start "$candidate" || ! "${compose[@]}" --env-file "$candidate" exec -T daemon python - "$location" "$image" <<'PY'
+compose_for_images "$candidate"
+if "${compose[@]}" up -d --no-deps --wait --wait-timeout 180 "$location" &&
+  "${compose[@]}" exec -T daemon python - "$location" "$image" <<'PY'
 import json
 import sys
 from dagster._grpc.client import DagsterGrpcClient
+from dagster._serdes import deserialize_value
+from dagster._grpc.types import ListRepositoriesResponse
 
 client = DagsterGrpcClient(host=sys.argv[1], port=4000)
+deserialize_value(client.list_repositories(), ListRepositoriesResponse)
 if json.loads(client.get_current_image())['current_image'] != sys.argv[2]:
     sys.exit('Unexpected code location image')
 PY
 then
-  start images.env
-  exit 1
+  if [[ -n $current ]]; then
+    mv "$candidate" images.env
+    exit 0
+  fi
+  write_workspace "$candidate" > dagster/.workspace.next
+  mv dagster/.workspace.next dagster/workspace.active.yaml
+  if "${compose[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 180 webserver daemon; then
+    mv "$candidate" images.env
+    exit 0
+  fi
 fi
-if [[ $image != "$current" ]]; then
-  mv "$candidate" images.env
-  trap - EXIT
+
+if [[ -z $current ]]; then
+  "${compose[@]}" rm -sf "$location"
+  write_workspace images.env > dagster/.workspace.next
+  mv dagster/.workspace.next dagster/workspace.active.yaml
+  compose_for_images images.env
+  "${compose[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 180 webserver daemon
+else
+  compose_for_images images.env
+  "${compose[@]}" up -d --no-deps --wait --wait-timeout 180 "$location"
 fi
+exit 1

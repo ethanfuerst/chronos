@@ -7,10 +7,8 @@ runtime=$2
 sample=$3
 [[ $revision =~ ^[0-9a-f]{64}$ ]]
 [[ $runtime =~ ^ghcr\.io/[a-z0-9_-]+/chronos@sha256:[a-f0-9]{64}$ ]]
-compose=(docker compose --env-file /etc/chronos/runtime.env --env-file images.env -f dagster/compose.yaml)
 if [[ -n $sample ]]; then
   [[ $sample =~ ^ghcr\.io/[a-z0-9_-]+/chronos-smoke-private@sha256:[a-f0-9]{64}$ ]]
-  compose+=(-f dagster/compose.sample.yaml)
 fi
 
 exec 9>/run/chronos.lock
@@ -36,6 +34,13 @@ if [[ -n $sample ]]; then
     fi
   done
 fi
+if [[ -f $previous ]]; then
+  sed -n '/^BUDGETING_IMAGE=/p; /^PREVIOUS_BUDGETING_IMAGE=/p' "$previous" >> images.env
+fi
+# shellcheck source=deploy/compose.sh
+source deploy/compose.sh
+compose_for_images images.env
+write_workspace images.env > dagster/workspace.active.yaml
 printf '%s\n' "$revision" > revision
 
 "${compose[@]}" config -q
