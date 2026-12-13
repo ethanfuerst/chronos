@@ -8,7 +8,7 @@ Access the UI at the HTTPS URL shown by `tailscale serve status` on the host. On
 
 ## Independent releases
 
-Run the [Dagster workflow](../.github/workflows/dagster.yaml) on `main`. A runtime release reconciles the whole stack. With `ENABLE_SAMPLE=true`, it initializes both test locations from the same private package. Use `publish` to rebuild and update one test location. Use `deploy` with a full `ghcr.io/<owner>/<approved-package>@sha256:<digest>` reference to select an existing release. Choose `rollback` to restore that location's previous healthy digest. A first deployment has no rollback target.
+Run the [Dagster workflow](../.github/workflows/dagster.yaml) on `main`. A runtime release reconciles the whole stack and preserves the current and previous application image digests. For an application release, provide the registered location and a full `ghcr.io/<owner>/<approved-package>@sha256:<digest>` reference. Choose `rollback` with the location to restore its previous healthy digest when available.
 
 All host changes pass the Terraform gate and share the production queue and host lock. The host records the configuration commit in `/opt/chronos/current/revision` and image references in `images.env`.
 
@@ -47,11 +47,11 @@ Run the [Make targets](../Makefile) from the repository root. Set `CHRONOS_HOST`
 | Command | Operation |
 | --- | --- |
 | `make deploy` | Deploy the current main runtime |
-| `make deploy LOCATION=sample IMAGE='ghcr.io/<owner>/<package>@sha256:<digest>'` | Deploy one approved digest |
+| `make deploy LOCATION='<registered-location>' IMAGE='ghcr.io/<owner>/<package>@sha256:<digest>'` | Deploy one approved digest |
 | `make status` | Inspect containers and timer schedules |
 | `make logs` | View recent daemon logs and timer service journals privately |
 | `make backup` | Run the encrypted database backup |
-| `make rollback LOCATION=sample` | Restore the selected location's previous digest |
+| `make rollback LOCATION='<registered-location>'` | Restore the selected location's previous digest |
 
 During an idle window, use `docker system df -v` to inspect usage. Confirm there are no in-flight runs or deployments and coordinate with the deployment lock before cleanup. Review exited containers carrying the `dagster/run_id` label and remove only containers for verified terminal runs using `docker container rm <id>`. Check the current and previous digests in `images.env` and keep those images, the current runtime and PostgreSQL. Remove only inspected, unused image references with `docker image rm <reference>`. For aged build cache, use `docker builder prune --filter until=336h` during an idle build window. Retain volumes.
 

@@ -5,8 +5,6 @@ umask 077
 location=$1
 image=$2
 case "$location" in
-  sample) key=SAMPLE_IMAGE; package='[a-z0-9_-]+/chronos-smoke-private' ;;
-  control) key=CONTROL_IMAGE; package='[a-z0-9_-]+/chronos-smoke-private' ;;
   fiscal-pipeline) key=FISCAL_PIPELINE_IMAGE; package='ethanfuerst/fiscal-pipeline-dagster-private' ;;
   *) exit 1 ;;
 esac
@@ -24,8 +22,6 @@ pattern="^ghcr\.io/$package@sha256:[a-f0-9]{64}$"
 [[ $image =~ $pattern ]] || exit 1
 if [[ -n $current ]]; then
   [[ $current =~ $pattern && ${image%@*} == "${current%@*}" ]] || exit 1
-elif [[ $location != fiscal-pipeline ]]; then
-  exit 1
 fi
 
 candidate=$(mktemp .images.XXXXXXXX)
