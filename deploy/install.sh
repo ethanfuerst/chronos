@@ -17,7 +17,7 @@ fi
 printf 'DAGSTER_IMAGE=%s\n' "$runtime" > images.env
 previous=/opt/chronos/current/images.env
 if [[ -f $previous ]]; then
-  sed -n '/^FISCAL_PIPELINE_IMAGE=/p; /^PREVIOUS_FISCAL_PIPELINE_IMAGE=/p' "$previous" >> images.env
+  sed -En '/^(PREVIOUS_)?(FISCAL_PIPELINE|E4NF6)_IMAGE=/p' "$previous" >> images.env
 fi
 # shellcheck source=deploy/compose.sh
 source deploy/compose.sh
