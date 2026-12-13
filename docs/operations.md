@@ -10,9 +10,35 @@ Access the UI at the HTTPS URL shown by `tailscale serve status` on the host. On
 
 Run the [Dagster workflow](../.github/workflows/dagster.yaml) on `main`. A runtime release reconciles the whole stack. With `ENABLE_SAMPLE=true`, it initializes both test locations from the same private package. Use `publish` to rebuild and update one test location. Use `deploy` with a full `ghcr.io/<owner>/<approved-package>@sha256:<digest>` reference to select an existing release. Choose `rollback` to restore that location's previous healthy digest. A first deployment has no rollback target.
 
-Keep dispatch credentials in a main-only environment in the trusted publishing repository. Scope the dispatch credential to Chronos with Actions write permission. Store it as an environment secret in the application repository and restrict that environment to main. Dispatch `dagster.yaml` with ref `main`, operation `deploy`, the registered location and its full immutable image. Never pass host or Terraform credentials to application repositories. Register each new service and workspace entry, repository allowlist and dispatch choice by reviewed change before enabling its publisher. Only the two smoke locations are registered initially. Apply the same workflow separately for budgeting and movie ingestion. Each trusted main workflow builds and pushes its own private image with compatible Dagster dependencies, grants the host read-only pull access, and dispatches the digest after the matching Chronos registration merges. The code server advertises its deployed digest through `DAGSTER_CURRENT_IMAGE`, which DockerRunLauncher uses for runs.
+All host changes pass the Terraform gate and share the production queue and host lock. The host records the configuration commit in `/opt/chronos/current/revision` and image references in `images.env`.
 
-All host changes pass the Terraform gate and share the production queue and host lock. The host records the configuration commit in `/opt/chronos/current/revision` and image references in `images.env`. A location update pulls the image, recreates just that service and checks its advertised digest before promoting the candidate. A failed check attempts to restore the recorded image.
+## Add a Modal app to Dagster
+
+A **Modal app** groups the deployed functions that perform the work. A **Dagster code location** serves the asset definitions, jobs and schedules that orchestrate those functions. Register the location once in Chronos. After that, the application repository can add assets and change dependencies through its own releases.
+
+### One-time setup
+
+| Where | What to configure |
+| --- | --- |
+| Application repository | Define the Modal app and functions alongside the Dagster definitions. Build a lightweight gRPC and run image with Dagster versions compatible with Chronos. Load definitions without credentials and use the in-process executor to call Modal from the run container. |
+| Modal | Store data access credentials in Modal Secrets and attach them to the functions that need them. Use separate identities for deployment and runtime calls. |
+| Chronos repository | Add a Compose service and workspace entry for the location on port 4000. Update `deploy/compose.sh` and `deploy/install.sh` to assemble the workspace and preserve image pins. Register the dispatch choice and allowed GHCR repository in the Dagster workflow and `deploy/location.sh`. Merge and verify the runtime release before the first application deployment. |
+| GitHub Container Registry | Create a private package. Grant the application workflow push access, Chronos Actions read access to verify visibility and the host read-only pull access. |
+| Application repository’s GitHub environment | Restrict deployment to `main`. Store the Modal deployment credentials and a dispatch token scoped to Chronos with Actions write permission. Keep host and Terraform credentials in Chronos. |
+| Chronos host | Provision a root-owned, mode `0600` Modal configuration for the runtime identity. In the service’s `DAGSTER_CONTAINER_CONTEXT`, mount that file read-only into this location’s run containers and point `MODAL_CONFIG_PATH` at the mounted path. Preserve the compute log volume. |
+
+### Release and verify
+
+1. From trusted application CI on `main`, test the definitions, deploy the Modal functions and publish the matching private image. Retain the previous compatible pair for rollback.
+2. Dispatch the [Chronos Dagster workflow](../.github/workflows/dagster.yaml) on `main` with `operation=deploy`, `location=<registered-location>` and `image=ghcr.io/<owner>/<approved-package>@sha256:<digest>`.
+3. Check the Chronos deployment result. The host verifies that the gRPC server loads definitions and advertises the requested digest through `DAGSTER_CURRENT_IMAGE`. DockerRunLauncher uses that image for runs. The first deployment reloads the workspace by recreating the webserver and daemon. Subsequent updates replace only the selected service.
+4. Confirm the location and asset graph in Dagster. Run a safe materialization and verify the corresponding Modal call before enabling a schedule. Drain any previous scheduler’s outstanding work before switching over.
+
+### Roll back or retire a location
+
+If deployment fails, Chronos attempts to restore the previous configuration. For a release with a previous healthy digest, use `make rollback LOCATION='<registered-location>'` and restore the compatible Modal release.
+
+To retire a location, disable its publisher and schedules and drain queued runs, active runs and remote calls. Under the host deployment lock, remove the service and its current and previous image entries, regenerate the workspace and recreate the webserver and daemon. Verify the remaining locations before removing the retired runtime credential and registration.
 
 ## Maintenance
 

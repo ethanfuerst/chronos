@@ -1,0 +1,15 @@
+services:
+  budgeting:
+    image: ${BUDGETING_IMAGE:?Set BUDGETING_IMAGE}
+    restart: unless-stopped
+    environment:
+      DAGSTER_CURRENT_IMAGE: ${BUDGETING_IMAGE}
+      DAGSTER_CONTAINER_CONTEXT: >-
+        {"docker":{"env_vars":["MODAL_CONFIG_PATH=/run/secrets/budgeting-modal.toml"],
+        "container_kwargs":{"volumes":["chronos_compute_logs:/var/log/dagster",
+        "/etc/chronos/budgeting-modal.toml:/run/secrets/budgeting-modal.toml:ro"]}}}
+    healthcheck:
+      test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
