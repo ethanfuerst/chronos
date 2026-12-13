@@ -42,4 +42,11 @@ age -d -i "$IDENTITY_FILE" "$ARCHIVE" |
     pg_restore --exit-on-error --single-transaction --no-owner --no-privileges -U dagster -d dagster
 ```
 
-Verify a known run and its events before cutover. Keep schedules disabled until outstanding writes have been reconciled with Spaces. An incompatible schema requires a matching pre-upgrade database and runtime. Image rollback alone leaves the migrated database intact. Compute logs live in the Docker volume outside PostgreSQL. Recover them separately from a weekly Droplet backup if needed. Restore the host backup into an isolated Droplet and copy the compute-log data back during a maintenance window.
+Verify a known run and its events before cutover. To clean up the local restore, use the same project name to stop the database and remove only the temporary database volume.
+
+```bash
+docker compose -p "$RESTORE_PROJECT" -f dagster/compose.yaml down
+docker volume rm "${RESTORE_PROJECT}_database"
+```
+
+Keep schedules disabled until outstanding writes have been reconciled with Spaces. An incompatible schema requires a matching pre-upgrade database and runtime. Image rollback alone leaves the migrated database intact. Compute logs live in the Docker volume outside PostgreSQL. Recover them separately from a weekly Droplet backup if needed. Restore the host backup into an isolated Droplet and copy the compute-log data back during a maintenance window.
