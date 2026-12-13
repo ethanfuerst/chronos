@@ -6,6 +6,7 @@ location=$1
 image=$2
 case "$location" in
   fiscal-pipeline) key=FISCAL_PIPELINE_IMAGE; package='ethanfuerst/fiscal-pipeline-dagster-private' ;;
+  e4nf6) key=E4NF6_IMAGE; package='ethanfuerst/e4nf6-dagster' ;;
   *) exit 1 ;;
 esac
 

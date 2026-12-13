@@ -1,0 +1,4 @@
+  - grpc_server:
+      host: e4nf6
+      port: 4000
+      location_name: e4nf6

@@ -44,11 +44,14 @@ jobs:
         env:
           DAGSTER_IMAGE: chronos-runtime:ci
           FISCAL_PIPELINE_IMAGE: fiscal-pipeline:ci
+          E4NF6_IMAGE: e4nf6:ci
           POSTGRES_PASSWORD: local-ci
         run: |
           docker build -t "$DAGSTER_IMAGE" .
           docker compose -f dagster/compose.yaml config -q
           docker compose -f dagster/compose.yaml -f dagster/compose.workspace.yaml -f dagster/compose.fiscal-pipeline.yaml config -q
+          docker compose -f dagster/compose.yaml -f dagster/compose.workspace.yaml -f dagster/compose.e4nf6.yaml config -q
+          docker compose -f dagster/compose.yaml -f dagster/compose.workspace.yaml -f dagster/compose.fiscal-pipeline.yaml -f dagster/compose.e4nf6.yaml config -q
 
   publish:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -87,6 +90,7 @@ jobs:
             deploy|rollback)
               case "$LOCATION" in
                 fiscal-pipeline) package=fiscal-pipeline-dagster-private ;;
+                e4nf6) package=e4nf6-dagster ;;
                 *) exit 1 ;;
               esac
               visibility=$(gh api "users/$GITHUB_REPOSITORY_OWNER/packages/container/$package" --jq .visibility)
@@ -147,6 +151,7 @@ jobs:
           if [[ -z $RUNTIME_IMAGE ]]; then
             case "$LOCATION" in
               fiscal-pipeline) package='ethanfuerst/fiscal-pipeline-dagster-private' ;;
+              e4nf6) package='ethanfuerst/e4nf6-dagster' ;;
               *) exit 1 ;;
             esac
             pattern="^ghcr\.io/$package@sha256:[a-f0-9]{64}$"

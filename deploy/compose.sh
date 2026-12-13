@@ -6,13 +6,21 @@ compose_for_images() {
   if grep -q '^FISCAL_PIPELINE_IMAGE=' "$images"; then
     compose+=(-f dagster/compose.fiscal-pipeline.yaml)
   fi
+  if grep -q '^E4NF6_IMAGE=' "$images"; then
+    compose+=(-f dagster/compose.e4nf6.yaml)
+  fi
 }
 
 write_workspace() {
   local images=$1
-  if grep -q '^FISCAL_PIPELINE_IMAGE=' "$images"; then
+  if grep -Eq '^(FISCAL_PIPELINE|E4NF6)_IMAGE=' "$images"; then
     echo 'load_from:'
-    cat dagster/workspace.fiscal-pipeline.yaml
+    if grep -q '^FISCAL_PIPELINE_IMAGE=' "$images"; then
+      cat dagster/workspace.fiscal-pipeline.yaml
+    fi
+    if grep -q '^E4NF6_IMAGE=' "$images"; then
+      cat dagster/workspace.e4nf6.yaml
+    fi
   else
     cat dagster/workspace.yaml
   fi
