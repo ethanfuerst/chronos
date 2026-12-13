@@ -20,6 +20,6 @@ region = os.environ['SPACES_REGION']
 if not re.fullmatch(r'[a-z]+[0-9]+', region):
     sys.exit('Invalid Spaces region')
 client = boto3.client('s3', region_name=region, endpoint_url=f'https://{region}.digitaloceanspaces.com')
-key = datetime.now(timezone.utc).strftime('dagster/%Y-%m-%dT%H%M%SZ.dump.age')
+key = datetime.now(timezone.utc).strftime('chronos/backups/dagster/%Y-%m-%dT%H%M%SZ.dump.age')
 client.upload_file(sys.argv[1], os.environ['BACKUP_BUCKET'], key, ExtraArgs={'ACL': 'private'})
 PY
