@@ -7,6 +7,11 @@ image=$2
 case "$location" in
   fiscal-pipeline) key=FISCAL_PIPELINE_IMAGE; package='ethanfuerst/fiscal-pipeline-dagster-private' ;;
   e4nf6) key=E4NF6_IMAGE; package='ethanfuerst/e4nf6-dagster' ;;
+  box-office-tracking)
+    key=BOX_OFFICE_TRACKING_IMAGE
+    package='ethanfuerst/box-office-tracking-dagster'
+    test -s "${CHRONOS_MODAL_CONFIG_DIR:-/etc/chronos}/box-office-tracking-modal.toml"
+    ;;
   *) exit 1 ;;
 esac
 
