@@ -54,4 +54,3 @@ services:
 volumes:
   database:
   compute_logs:
-    name: chronos_compute_logs
