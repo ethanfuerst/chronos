@@ -1,0 +1,4 @@
+  - grpc_server:
+      host: fiscal-pipeline
+      port: 4000
+      location_name: fiscal-pipeline

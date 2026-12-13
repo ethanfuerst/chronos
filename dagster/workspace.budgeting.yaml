@@ -1,4 +1,0 @@
-  - grpc_server:
-      host: budgeting
-      port: 4000
-      location_name: budgeting

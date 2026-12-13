@@ -35,7 +35,7 @@ if [[ -n $sample ]]; then
   done
 fi
 if [[ -f $previous ]]; then
-  sed -n '/^BUDGETING_IMAGE=/p; /^PREVIOUS_BUDGETING_IMAGE=/p' "$previous" >> images.env
+  sed -n '/^FISCAL_PIPELINE_IMAGE=/p; /^PREVIOUS_FISCAL_PIPELINE_IMAGE=/p' "$previous" >> images.env
 fi
 # shellcheck source=deploy/compose.sh
 source deploy/compose.sh
