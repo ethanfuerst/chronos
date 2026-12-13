@@ -1,0 +1,4 @@
+  - grpc_server:
+      host: box-office-tracking
+      port: 4000
+      location_name: box-office-tracking
