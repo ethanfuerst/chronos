@@ -4,12 +4,12 @@ SHELL := /bin/sh
 export CHRONOS_HOST
 export LOCATION
 export IMAGE
-LOCATION ?= sample
 
 .PHONY: deploy status logs backup rollback
 
 deploy:
 	@if [ -n "$$IMAGE" ]; then \
+	  test -n "$$LOCATION" || { echo 'Set LOCATION to a registered code location.' >&2; exit 1; }; \
 	  gh workflow run dagster.yaml --ref main -f operation=deploy -f location="$$LOCATION" -f image="$$IMAGE"; \
 	else \
 	  gh workflow run dagster.yaml --ref main -f operation=runtime; \
@@ -28,4 +28,5 @@ backup:
 	ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -- "$$CHRONOS_HOST" 'sudo systemctl start chronos-backup.service'
 
 rollback:
+	@test -n "$$LOCATION" || { echo 'Set LOCATION to a registered code location.' >&2; exit 1; }
 	gh workflow run dagster.yaml --ref main -f operation=rollback -f location="$$LOCATION"

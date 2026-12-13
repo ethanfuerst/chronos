@@ -5,4 +5,3 @@
 dagster/*
 !dagster/dagster.yaml
 !dagster/workspace.yaml
-!dagster/sample.py

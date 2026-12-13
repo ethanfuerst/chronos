@@ -16,13 +16,12 @@ on:
     inputs:
       operation:
         type: choice
-        options: [runtime, publish, deploy, rollback]
+        options: [runtime, deploy, rollback]
         default: runtime
         required: true
       location:
-        type: choice
-        options: [sample, control, fiscal-pipeline]
-        default: sample
+        description: Registered code location for deploy or rollback
+        type: string
       image:
         description: Approved full image reference with sha256 digest for deploy
         type: string
@@ -44,17 +43,12 @@ jobs:
       - name: Check locked builds and Compose configuration
         env:
           DAGSTER_IMAGE: chronos-runtime:ci
-          SAMPLE_IMAGE: chronos-smoke:ci
-          CONTROL_IMAGE: chronos-smoke:ci
-          FISCAL_PIPELINE_IMAGE: chronos-smoke:ci
+          FISCAL_PIPELINE_IMAGE: fiscal-pipeline:ci
           POSTGRES_PASSWORD: local-ci
         run: |
           docker build -t "$DAGSTER_IMAGE" .
-          docker build --target sample -t "$SAMPLE_IMAGE" .
           docker compose -f dagster/compose.yaml config -q
-          docker compose -f dagster/compose.yaml -f dagster/compose.sample.yaml config -q
           docker compose -f dagster/compose.yaml -f dagster/compose.workspace.yaml -f dagster/compose.fiscal-pipeline.yaml config -q
-          docker compose -f dagster/compose.yaml -f dagster/compose.workspace.yaml -f dagster/compose.sample.yaml -f dagster/compose.fiscal-pipeline.yaml config -q
 
   publish:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -63,8 +57,7 @@ jobs:
       contents: read
       packages: write
     outputs:
-      runtime: ${{ steps.images.outputs.infrastructure }}
-      sample: ${{ steps.images.outputs.sample }}
+      runtime: ${{ steps.images.outputs.runtime }}
       location_image: ${{ steps.images.outputs.location_image }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -76,61 +69,37 @@ jobs:
         name: Publish locked images
         env:
           GH_TOKEN: ${{ github.token }}
-          ENABLE_SAMPLE: ${{ vars.ENABLE_SAMPLE }}
           OPERATION: ${{ inputs.operation || 'runtime' }}
           LOCATION: ${{ inputs.location }}
           IMAGE: ${{ inputs.image }}
         run: |
           set -euo pipefail
           repository="ghcr.io/${GITHUB_REPOSITORY,,}"
-          if [[ $OPERATION != runtime ]]; then
-            case "$LOCATION" in
-              sample|control)
-                [[ $ENABLE_SAMPLE == true ]]
-                location_repository="$repository-smoke-private" ;;
-              fiscal-pipeline)
-                [[ $OPERATION == deploy || $OPERATION == rollback ]]
-                location_repository="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/fiscal-pipeline-dagster-private" ;;
-              *) exit 1 ;;
-            esac
-          fi
-          require_private() {
-            local visibility
-            visibility=$(gh api "users/$GITHUB_REPOSITORY_OWNER/packages/container/$1" --jq .visibility)
-            [[ "$visibility" == private ]] || { echo "Code location package must be private."; exit 1; }
-          }
           case "$OPERATION" in
-            runtime) targets=(infrastructure sample) ;;
-            publish) targets=(sample) ;;
+            runtime)
+              printf '%s\n' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+              docker buildx build --push --tag "$repository:$GITHUB_SHA" \
+                --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+                --metadata-file "$RUNNER_TEMP/runtime.json" .
+              digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/runtime.json")
+              [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+              echo "runtime=$repository@$digest" >> "$GITHUB_OUTPUT" ;;
             deploy|rollback)
-              require_private "${location_repository##*/}"
+              case "$LOCATION" in
+                fiscal-pipeline) package=fiscal-pipeline-dagster-private ;;
+                *) exit 1 ;;
+              esac
+              visibility=$(gh api "users/$GITHUB_REPOSITORY_OWNER/packages/container/$package" --jq .visibility)
+              [[ $visibility == private ]] || { echo "Code location package must be private."; exit 1; }
+              location_repository="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$package"
               if [[ $OPERATION == deploy ]]; then
                 [[ ${IMAGE%@*} == "$location_repository" && ${IMAGE#*@} =~ ^sha256:[a-f0-9]{64}$ ]]
                 echo "location_image=$IMAGE" >> "$GITHUB_OUTPUT"
               else
                 echo 'location_image=rollback' >> "$GITHUB_OUTPUT"
-              fi
-              exit 0 ;;
+              fi ;;
             *) exit 1 ;;
           esac
-          printf '%s\n' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for target in "${targets[@]}"; do
-            image=$repository
-            if [[ "$target" == sample ]]; then
-              [[ "$ENABLE_SAMPLE" == true ]] || continue
-              image+="-smoke-private"
-              require_private "${image##*/}"
-            fi
-            docker buildx build --target "$target" --push --tag "$image:$GITHUB_SHA" \
-              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-              --metadata-file "$RUNNER_TEMP/$target.json" .
-            if [[ "$target" == sample ]]; then
-              require_private "${image##*/}"
-            fi
-            digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/$target.json")
-            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-            echo "$target=$image@$digest" >> "$GITHUB_OUTPUT"
-          done
 
   deploy:
     needs: publish
@@ -163,7 +132,6 @@ jobs:
         env:
           LOCATION: ${{ inputs.location }}
           RUNTIME_IMAGE: ${{ needs.publish.outputs.runtime }}
-          SAMPLE_IMAGE: ${{ needs.publish.outputs.sample }}
           LOCATION_IMAGE: ${{ needs.publish.outputs.location_image }}
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
@@ -178,17 +146,15 @@ jobs:
           # shellcheck disable=SC2029
           if [[ -z $RUNTIME_IMAGE ]]; then
             case "$LOCATION" in
-              sample|control) package='[a-z0-9_-]+/chronos-smoke-private' ;;
               fiscal-pipeline) package='ethanfuerst/fiscal-pipeline-dagster-private' ;;
               *) exit 1 ;;
             esac
             pattern="^ghcr\.io/$package@sha256:[a-f0-9]{64}$"
-            image=${LOCATION_IMAGE:-$SAMPLE_IMAGE}
-            [[ $image == rollback || $image =~ $pattern ]]
-            command="bash /opt/chronos/current/deploy/location.sh '$LOCATION' '$image'"
+            [[ $LOCATION_IMAGE == rollback || $LOCATION_IMAGE =~ $pattern ]]
+            command="bash /opt/chronos/current/deploy/location.sh '$LOCATION' '$LOCATION_IMAGE'"
             ssh "${ssh_args[@]}" "$command" > "$RUNNER_TEMP/deploy.log" 2>&1
           else
             command="set -eu; umask 077; mkdir -p /opt/chronos; release=\$(mktemp -d /opt/chronos/release.XXXXXXXX); cd \"\$release\"; \
-              tar -xf -; bash deploy/install.sh '$GITHUB_SHA' '$RUNTIME_IMAGE' '$SAMPLE_IMAGE'"
+              tar -xf -; bash deploy/install.sh '$GITHUB_SHA' '$RUNTIME_IMAGE'"
             tar -cf - dagster deploy | ssh "${ssh_args[@]}" "$command" > "$RUNNER_TEMP/deploy.log" 2>&1
           fi
