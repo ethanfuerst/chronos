@@ -1,0 +1,15 @@
+services:
+  fiscal-pipeline:
+    image: ${FISCAL_PIPELINE_IMAGE:?Set FISCAL_PIPELINE_IMAGE}
+    restart: unless-stopped
+    environment:
+      DAGSTER_CURRENT_IMAGE: ${FISCAL_PIPELINE_IMAGE}
+      DAGSTER_CONTAINER_CONTEXT: >-
+        {"docker":{"env_vars":["MODAL_CONFIG_PATH=/run/secrets/fiscal-pipeline-modal.toml"],
+        "container_kwargs":{"volumes":["chronos_compute_logs:/var/log/dagster",
+        "/etc/chronos/fiscal-pipeline-modal.toml:/run/secrets/fiscal-pipeline-modal.toml:ro"]}}}
+    healthcheck:
+      test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]
+      interval: 30s
+      timeout: 15s
+      retries: 5

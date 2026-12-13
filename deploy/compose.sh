@@ -6,8 +6,8 @@ compose_for_images() {
   if grep -q '^SAMPLE_IMAGE=' "$images"; then
     compose+=(-f dagster/compose.sample.yaml)
   fi
-  if grep -q '^BUDGETING_IMAGE=' "$images"; then
-    compose+=(-f dagster/compose.budgeting.yaml)
+  if grep -q '^FISCAL_PIPELINE_IMAGE=' "$images"; then
+    compose+=(-f dagster/compose.fiscal-pipeline.yaml)
   fi
 }
 
@@ -15,12 +15,12 @@ write_workspace() {
   local images=$1
   if grep -q '^SAMPLE_IMAGE=' "$images"; then
     cat dagster/workspace.sample.yaml
-  elif grep -q '^BUDGETING_IMAGE=' "$images"; then
+  elif grep -q '^FISCAL_PIPELINE_IMAGE=' "$images"; then
     echo 'load_from:'
   else
     cat dagster/workspace.yaml
   fi
-  if grep -q '^BUDGETING_IMAGE=' "$images"; then
-    cat dagster/workspace.budgeting.yaml
+  if grep -q '^FISCAL_PIPELINE_IMAGE=' "$images"; then
+    cat dagster/workspace.fiscal-pipeline.yaml
   fi
 }
