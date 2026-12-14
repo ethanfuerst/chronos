@@ -42,6 +42,8 @@ To retire a location, disable its publisher and schedules and drain queued runs,
 
 ## Maintenance
 
+See the [Chronos runbook](runbook.md) for the infrastructure heartbeat, Dagster watchdog and incident response.
+
 Run the [Make targets](../Makefile) from the repository root. Set `CHRONOS_HOST` to a private SSH alias with access to Docker and the systemd units. GitHub workflow commands use the authenticated `gh` account.
 
 | Command | Operation |

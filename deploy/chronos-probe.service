@@ -1,0 +1,13 @@
+[Unit]
+Description=Check Chronos dependencies before sending a heartbeat
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+LoadCredential=heartbeat-url:/etc/chronos/heartbeat-url
+ExecStart=/usr/bin/python3 /opt/chronos/current/deploy/probe.py
+PrivateTmp=true
+UMask=0077
+TimeoutStartSec=90s

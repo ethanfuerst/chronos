@@ -8,6 +8,8 @@ services:
         {"docker":{"env_vars":["MODAL_CONFIG_PATH=/run/secrets/fiscal-pipeline-modal.toml"],
         "container_kwargs":{"volumes":["chronos_compute_logs:/var/log/dagster",
         "/etc/chronos/fiscal-pipeline-modal.toml:/run/secrets/fiscal-pipeline-modal.toml:ro"]}}}
+    volumes:
+      - /etc/chronos/monitoring/fiscal-pipeline:/run/chronos/monitoring:ro
     healthcheck:
       test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]
       interval: 30s

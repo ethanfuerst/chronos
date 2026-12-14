@@ -8,6 +8,8 @@ services:
         {"docker":{"env_vars":["MODAL_CONFIG_PATH=/run/secrets/e4nf6-modal.toml"],
         "container_kwargs":{"volumes":["chronos_compute_logs:/var/log/dagster",
         "/etc/chronos/e4nf6-modal.toml:/run/secrets/e4nf6-modal.toml:ro"]}}}
+    volumes:
+      - /etc/chronos/monitoring/e4nf6:/run/chronos/monitoring:ro
     healthcheck:
       test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]
       interval: 30s

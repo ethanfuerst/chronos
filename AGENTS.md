@@ -18,4 +18,4 @@ Chronos is a public infrastructure repository. All code, documentation, examples
 - Use Dagster for scheduling, dependencies, retries, backfills and run history. Run application compute in Modal.
 - Keep uv dependencies locked. Pin deployed OCI images by digest and keep application images private.
 - Keep credentials in scoped secret stores and runtime configuration. Store the database recovery identity off the host in 1Password.
-- Keep this a single-host deployment. Kubernetes, hosted Dagster, managed PostgreSQL and full alerting are outside this repository's current scope.
+- Keep this a single-host deployment. Kubernetes, hosted Dagster, managed PostgreSQL and dedicated observability platforms are outside this repository's current scope.
