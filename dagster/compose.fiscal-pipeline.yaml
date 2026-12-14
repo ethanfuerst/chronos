@@ -3,6 +3,8 @@ services:
     image: ${FISCAL_PIPELINE_IMAGE:?Set FISCAL_PIPELINE_IMAGE}
     restart: unless-stopped
     environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      DAGSTER_NETWORK: ${COMPOSE_PROJECT_NAME}_default
       DAGSTER_CURRENT_IMAGE: ${FISCAL_PIPELINE_IMAGE}
       DAGSTER_CONTAINER_CONTEXT: >-
         {"docker":{"env_vars":["MODAL_CONFIG_PATH=/run/secrets/fiscal-pipeline-modal.toml"],
