@@ -1,10 +1,10 @@
 services:
   e4nf6:
+    extends:
+      file: compose.location.yaml
+      service: location
     image: ${E4NF6_IMAGE:?Set E4NF6_IMAGE}
-    restart: unless-stopped
     environment:
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
-      DAGSTER_NETWORK: ${COMPOSE_PROJECT_NAME}_default
       DAGSTER_CURRENT_IMAGE: ${E4NF6_IMAGE}
       DAGSTER_CONTAINER_CONTEXT: >-
         {"docker":{"env_vars":["MODAL_CONFIG_PATH=/run/secrets/e4nf6-modal.toml"],
@@ -12,8 +12,3 @@ services:
         "/etc/chronos/e4nf6-modal.toml:/run/secrets/e4nf6-modal.toml:ro"]}}}
     volumes:
       - /etc/chronos/monitoring/e4nf6:/run/chronos/monitoring:ro
-    healthcheck:
-      test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]
-      interval: 30s
-      timeout: 15s
-      retries: 5

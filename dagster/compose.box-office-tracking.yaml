@@ -1,10 +1,10 @@
 services:
   box-office-tracking:
+    extends:
+      file: compose.location.yaml
+      service: location
     image: ${BOX_OFFICE_TRACKING_IMAGE:?Set BOX_OFFICE_TRACKING_IMAGE}
-    restart: unless-stopped
     environment:
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
-      DAGSTER_NETWORK: ${COMPOSE_PROJECT_NAME}_default
       DAGSTER_CURRENT_IMAGE: ${BOX_OFFICE_TRACKING_IMAGE}
       DAGSTER_CONTAINER_CONTEXT: >-
         {"docker":{"env_vars":["MODAL_CONFIG_PATH=/run/secrets/box-office-tracking-modal.toml"],
@@ -12,8 +12,3 @@ services:
         "/etc/chronos/box-office-tracking-modal.toml:/run/secrets/box-office-tracking-modal.toml:ro"]}}}
     volumes:
       - /etc/chronos/monitoring/box-office-tracking:/run/chronos/monitoring:ro
-    healthcheck:
-      test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]
-      interval: 30s
-      timeout: 15s
-      retries: 5
