@@ -1,0 +1,11 @@
+services:
+  location:
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      DAGSTER_NETWORK: ${COMPOSE_PROJECT_NAME}_default
+    healthcheck:
+      test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]
+      interval: 30s
+      timeout: 15s
+      retries: 5

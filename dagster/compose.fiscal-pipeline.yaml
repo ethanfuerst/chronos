@@ -1,7 +1,9 @@
 services:
   fiscal-pipeline:
+    extends:
+      file: compose.location.yaml
+      service: location
     image: ${FISCAL_PIPELINE_IMAGE:?Set FISCAL_PIPELINE_IMAGE}
-    restart: unless-stopped
     environment:
       DAGSTER_CURRENT_IMAGE: ${FISCAL_PIPELINE_IMAGE}
       DAGSTER_CONTAINER_CONTEXT: >-
@@ -10,8 +12,3 @@ services:
         "/etc/chronos/fiscal-pipeline-modal.toml:/run/secrets/fiscal-pipeline-modal.toml:ro"]}}}
     volumes:
       - /etc/chronos/monitoring/fiscal-pipeline:/run/chronos/monitoring:ro
-    healthcheck:
-      test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]
-      interval: 30s
-      timeout: 15s
-      retries: 5
