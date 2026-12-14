@@ -138,7 +138,8 @@ def heartbeat():
     conn = http.client.HTTPSConnection('hc-ping.com', timeout=10)
     try:
         conn.request('GET', '/' + match[1])
-        if conn.getresponse().status != 200:
+        response = conn.getresponse()
+        if response.status != 200 or response.read(32).strip() != b'OK':
             raise OSError
     finally:
         conn.close()

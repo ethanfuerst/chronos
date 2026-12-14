@@ -91,3 +91,24 @@ def test_missing_or_invalid_secret_is_redacted(checks, monkeypatch, tmp_path, ca
 
 
 real_heartbeat = probe.heartbeat
+
+
+@pytest.mark.parametrize('body', [b'OK', b'not found', b'rate limited'])
+def test_heartbeat_requires_provider_acceptance(monkeypatch, tmp_path, body):
+    monkeypatch.setenv('CREDENTIALS_DIRECTORY', str(tmp_path))
+    (tmp_path / 'heartbeat-url').write_text(
+        'https://hc-ping.com/00000000-0000-0000-0000-000000000000'
+    )
+    connection = Mock()
+    response = connection.getresponse.return_value
+    response.status = 200
+    response.read.return_value = body
+    monkeypatch.setattr(
+        probe.http.client, 'HTTPSConnection', Mock(return_value=connection)
+    )
+    if body == b'OK':
+        probe.heartbeat()
+    else:
+        with pytest.raises(OSError):
+            probe.heartbeat()
+    connection.close.assert_called_once_with()
