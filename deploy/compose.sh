@@ -12,6 +12,9 @@ compose_for_images() {
   if grep -q '^BOX_OFFICE_TRACKING_IMAGE=' "$images"; then
     compose+=(-f dagster/compose.box-office-tracking.yaml)
   fi
+  if [[ -s /etc/chronos/tunnel.env ]]; then
+    compose+=(--env-file /etc/chronos/tunnel.env -f dagster/compose.tunnel.yaml)
+  fi
 }
 
 write_workspace() {

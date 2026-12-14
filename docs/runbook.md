@@ -42,6 +42,7 @@ Save the UUID-based Healthchecks.io ping URL in root-owned `/etc/chronos/heartbe
 
 ## Rollback, upgrades, and disaster recovery
 
+- **Gateway rollback:** To disable public browser access immediately while keeping Tailscale and orchestration intact, disable the public hostname route in Cloudflare Zero Trust, or remove `/etc/chronos/tunnel.env` on the host and run `make deploy` (which removes `cloudflared` via `--remove-orphans`). Fall back to an SSH tunnel (`http://localhost:3000`).
 - **Location rollback:** Stop affected schedules, drain active Modal calls, run `make rollback LOCATION='<location>'`, and redeploy the matching `main` commit SHA in the application's deployment workflow. See [operations](operations.md#roll-back-or-retire-a-location).
 - **Runtime rollback and upgrades:** Take a fresh encrypted backup (`make backup`) before any Dagster schema upgrade. After an upgrade, verify `make status`, all three code locations loaded, all nine schedules in their intended state, all nine sensors evaluating with zero errors, and a clean `chronos-probe.service` run.
 - **Disaster recovery (RPO ≤ 24 h, RTO ~15–30 min):** Encrypted PostgreSQL backups run daily at `03:00 UTC` via `chronos-backup.timer` (`pg_dump -Fc | age -r`) to a separate 30-day-retention Spaces bucket, with the private `age` identity kept off Chronos. Follow [operations](operations.md#database-backup-and-restore) on an isolated target with daemon disabled, `pg_restore --exit-on-error --single-transaction --no-owner --no-privileges`, and verify run/event counts before re-enabling schedules.
@@ -66,5 +67,5 @@ Measured on the production host (2026-12-14 UTC, all 6 containers healthy):
 - **Capacity decision:** Current Droplet sizing has comfortable headroom across RAM, disk, and database size; no resize is needed.
 - **Monthly operating cost summary:**
   - DigitalOcean Droplet + weekly host backups: ~$14.40/month (estimate from provisioning spec; confirm against monthly invoice).
-  - Monitoring & alerting (Healthchecks.io 4 checks, UptimeRobot 5 monitors, Resend low-volume alerts, Tailscale personal tailnet): $0/month (Free tiers).
+  - Monitoring, alerting & access gateway (Healthchecks.io 4 checks, UptimeRobot 5 monitors, Resend low-volume alerts, Tailscale personal tailnet, Cloudflare DNS + Tunnel + Zero Trust Access): $0/month (Free tiers).
   - Variable compute & object storage (Modal serverless runs, DigitalOcean Spaces buckets): billed by usage; track actual monthly totals from provider invoices separately from this public runbook.
