@@ -23,3 +23,6 @@ client = boto3.client('s3', region_name=region, endpoint_url=f'https://{region}.
 key = datetime.now(timezone.utc).strftime('dagster/%Y-%m-%dT%H%M%SZ.dump.age')
 client.upload_file(sys.argv[1], os.environ['BACKUP_BUCKET'], key, ExtraArgs={'ACL': 'private'})
 PY
+
+install -d -m 0700 /var/lib/chronos
+touch /var/lib/chronos/backup-uploaded

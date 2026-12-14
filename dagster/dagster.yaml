@@ -19,6 +19,13 @@ run_coordinator:
   class: QueuedRunCoordinator
   config:
     max_concurrent_runs: 1
+run_monitoring:
+  enabled: true
+  start_timeout_seconds: 300
+  cancel_timeout_seconds: 300
+  poll_interval_seconds: 30
+  max_resume_run_attempts: 0
+  max_runtime_seconds: 540000
 run_launcher:
   module: dagster_docker
   class: DockerRunLauncher

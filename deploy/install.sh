@@ -25,6 +25,7 @@ compose_for_images images.env
 write_workspace images.env > dagster/workspace.active.yaml
 printf '%s\n' "$revision" > revision
 
+install -d -m 0700 /etc/chronos/monitoring/{fiscal-pipeline,e4nf6,box-office-tracking}
 "${compose[@]}" config -q
 "${compose[@]}" pull
 "${compose[@]}" stop daemon webserver
@@ -33,6 +34,6 @@ printf '%s\n' "$revision" > revision
 "${compose[@]}" up -d --remove-orphans --wait --wait-timeout 240
 ln -s "$PWD" current
 mv -Tf current /opt/chronos/current
-install -m 0644 deploy/chronos-{cleanup,backup}.{service,timer} /etc/systemd/system/
+install -m 0644 deploy/chronos-{cleanup,backup,probe}.{service,timer} /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now chronos-{cleanup,backup}.timer
+systemctl enable --now chronos-{cleanup,backup,probe}.timer
