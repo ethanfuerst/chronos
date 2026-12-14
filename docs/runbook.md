@@ -1,24 +1,70 @@
 # Chronos runbook
 
-## Chronos heartbeat
+## Architecture and alert layers
 
-The host runs `chronos-probe.timer` every five minutes. The probe requires a response from the loopback Dagster GraphQL endpoint, current heartbeats from all required daemons, loaded definitions and healthy gRPC checks for the three production locations, and a PostgreSQL `SELECT 1`. Healthchecks.io detects a missed ping after a five-minute grace period and detects recovery when the probe succeeds again. Configure its down and up webhooks to call the email provider directly with the verified outage sender. A dedicated sending key and a check-specific integration keep delivery independent of Chronos and scoped to this alert. UptimeRobot checks public application websites separately.
+Chronos alerts through two independent paths so neither a failed pipeline nor a silent Chronos outage goes unnoticed:
 
-Save the UUID-based Healthchecks.io ping URL in the root-owned `/etc/chronos/heartbeat-url` with mode `0600`. The runtime install enables the timer. The probe sends only a success ping. It writes backup upload age and failed sensor evaluations to the journal separately from heartbeat delivery. A backup upload older than 30 hours warrants checking the backup timer and the actual encrypted object. The upload timestamp confirms delivery, while a [restore drill](operations.md#database-backup-and-restore) verifies recoverability. Sensor diagnostics identify the affected location. Inspect details privately in Dagster.
+1. **Dagster location sensors (fast, per-job email via Resend):** each code location (`fiscal-pipeline`, `e4nf6`, `box-office-tracking`) runs `*_run_failure`, `*_run_success`, and `*_deadline` sensors plus read-only Modal output checks (`validate_*_outputs`). Alerts include only location, job, UTC window, run ID, SSH-tunnel Dagster link, and runbook action — never raw exceptions, usernames, or financial values. Each incident sends one alert email and one recovery email once both the scheduled run and read-only output checks pass.
+2. **External dead-man's switches (Healthchecks.io + UptimeRobot):**
+   - **Chronos infrastructure** (`chronos-probe.timer`, every 5 minutes): requires loopback GraphQL response, fresh heartbeats from all four required daemons (`SCHEDULER`, `SENSOR`, `QUEUED_RUN_COORDINATOR`, `MONITORING`), loaded definitions and healthy gRPC checks for all three production locations, and PostgreSQL `SELECT 1`. Uses a dedicated Resend webhook so outage and recovery alerts still arrive when Chronos is unreachable. Use a 7–10 minute grace period so a single 30-second deploy restart on a `:00/:05` tick does not trigger a false blip while two consecutive misses still alert promptly.
+   - **Three project checks** (`fiscal-pipeline`, `e4nf6`, `box-office-tracking`, 24-hour period + 60-minute grace): pinged by each location's deadline sensor only after a complete scheduled production run and its read-only output checks pass. For `box-office-tracking`, only the six scheduled scrape jobs share the project check (`publication` alerts by email only).
+   - **Public HTTP monitors** (UptimeRobot, 5-minute intervals): monitor public application endpoints independently of Chronos.
 
-1. Run `make status` and `make logs` with `CHRONOS_HOST` set to the private SSH alias. If the host is unreachable, check the Droplet and Tailscale status through their dashboards.
-2. On the host, inspect `systemctl status chronos-probe.timer` and `journalctl -u chronos-probe.service --since '15 min ago'`. Check the named dependencies before starting `systemctl start chronos-probe.service` to retest. If only delivery fails, check the credential exists, the provider status and outbound HTTPS.
-3. In Dagster, verify all locations, schedules, recent ticks and active runs. Compare application outputs with expected stored objects before retrying. Check a recovered heartbeat and the next scheduled run after a host restart.
-4. Check capacity with `uptime`, `free -m`, `df -h /` and `docker stats --no-stream`. For database growth, run `docker exec chronos-postgres-1 psql -XAtw -U dagster -c 'SELECT pg_database_size(current_database())'` and record the result alongside disk usage over time.
+## Alert thresholds
 
-## Run watchdog and queue
+| Location | Job | Schedule | Launch alert | Runtime alert | Output due | Project heartbeat |
+| --- | --- | --- | --- | --- | --- | --- |
+| `fiscal-pipeline` | `fiscal_pipeline_daily` | `0 4 * * *` (`America/New_York`) | `+90 min` | `+60 min` | `+3 h` | Dedicated check |
+| `e4nf6` | `e4nf6_nightly` | `0 8 * * *` (`UTC`) | `+90 min` | `+90 min` | `+4 h` | Dedicated check |
+| `box-office-tracking` | `box_office_tracking_canonical_scrape` | `0 */6 * * *` (`UTC`) | `+30 min` | `+60 min` | `+90 min` (`07:30 UTC` pre-publication) | Shared scrape check |
+| `box-office-tracking` | `box_office_tracking_metadata_scrape` | `0 1 * * *` (`UTC`) | `+90 min` | `+60 min` | `+3 h` | Shared scrape check |
+| `box-office-tracking` | `box_office_tracking_hsx_snapshots` | `15 */6 * * *` (`UTC`) | `+90 min` | `+45 min` | `+3 h` | Shared scrape check |
+| `box-office-tracking` | `box_office_tracking_hsx_metadata` | `0 2 * * *` (`UTC`) | `+90 min` | `+60 min` | `+3 h` | Shared scrape check |
+| `box-office-tracking` | `box_office_tracking_rt_snapshots` | `0 6 * * *` (`UTC`) | `+90 min` | `+60 min` | `+3 h` | Shared scrape check |
+| `box-office-tracking` | `box_office_tracking_rt_snapshots_backfill` | `0 10 * * *` (`UTC`) | `+120 min` | `+90 min` | `+4 h` | Shared scrape check |
+| `box-office-tracking` | `box_office_tracking_publication` | `0 8 * * *` (`UTC`) | `+60 min` | `+60 min` | `+2 h` | Excluded (email only) |
 
-Dagster marks a run that stays in STARTING for five minutes as failed and checks active workers every 30 seconds. Automatic worker resume is disabled. The deployment fallback allows 150 hours because the current longest chained job can call three remote functions with four 12-hour attempts each. An application can set the reserved `dagster/max_runtime` tag in seconds to match its own remote limits. Set alert deadlines independently of the watchdog so late or stalled output is visible earlier.
+## Chronos heartbeat and host triage
 
-Chronos runs one job at a time. Keep the existing publication priority. Queue manual backfills with `dagster/priority=-1` and scope each run to one bounded batch. Check the next scheduled tick and active or queued work before launching another batch. A new high-priority run can overtake lower-priority queued work, while an active run holds the slot until it exits.
+Save the UUID-based Healthchecks.io ping URL in root-owned `/etc/chronos/heartbeat-url` (mode `0600`) and each location's Resend/heartbeat settings in `/etc/chronos/monitoring/<location>/notifications.json` (mode `0600`, mounted read-only at `/run/chronos/monitoring/notifications.json`). `chronos-probe.service` writes backup upload age (>30 h) and failed sensor evaluations to the journal separately from heartbeat delivery.
 
-A failed or timed-out Dagster worker can leave a live Modal call. Inspect Modal and any application writer lock before retrying. Reattach to a known call or reconcile the authoritative output according to the application's orchestration guide. For a missing partition, confirm it was expected and identify a supported backfill range before replaying. Preserve the last good published data during an incident.
+1. Run `make status` and `make logs` with `CHRONOS_HOST` set to the private SSH alias. If unreachable, check the Droplet and Tailscale dashboards.
+2. Inspect `systemctl status chronos-probe.timer` and `journalctl -u chronos-probe.service --since '15 min ago'`. Fix named dependencies before running `systemctl start chronos-probe.service` to retest.
+3. Open Dagster over your private SSH tunnel (`http://localhost:3000`) and verify all three locations, all nine schedules, recent ticks, active runs, and read-only output check metadata.
+4. Check host capacity with `uptime`, `free -m`, `df -h /`, `docker stats --no-stream`, and `docker exec chronos-postgres-1 psql -XAtw -U dagster -c 'SELECT pg_database_size(current_database())'`.
 
-## Rollback
+## Run watchdog, queue, and selective repair
 
-Use [independent release rollback](operations.md#roll-back-or-retire-a-location) for a location and restore its matching Modal revision. For a runtime rollback across the introduction of the host probe, pause the dedicated Chronos check during the maintenance window and disable the probe timer before restoring the known-good runtime. Re-enable monitoring when the compatible runtime and credential are back. Use the matching PostgreSQL backup if the runtime cannot read the current schema. See [operations](operations.md#database-backup-and-restore) for restore and upgrade precautions.
+- **Watchdog:** Dagster marks runs stuck in `STARTING` for 5 minutes as failed, polls active workers every 30 seconds, disables automatic resume (`max_resume_run_attempts: 0`), and enforces a 150-hour global fallback with per-job `dagster/max_runtime` overrides.
+- **Queue:** `QueuedRunCoordinator` runs one job at a time (`max_concurrent_runs: 1`). Canonical scrapes and publication carry `dagster/priority=1`; read-only output checks and manual backfills run at `dagster/priority=-1` so scheduled work advances between batches.
+- **Missed schedules and failed runs:** Before retrying a failed or timed-out run, inspect Modal call history and any application writer lock (`state/account_id=<id>/writer.json` for `e4nf6`, `run_manifests/rt_snapshots/writer.lock` for RT, or the Modal orchestration state Dict). Re-execute from failure to reuse persisted step metadata and avoid duplicate remote calls.
+- **Stale or failed output checks:** Read the check's `issues` JSON metadata in Dagster. Spaces/S3, Google Sheets, and Supabase are authoritative over Dagster event logs. For stale canonical box-office input, re-run `box_office_tracking_canonical_scrape`, verify `canonical_inputs` passes, then re-run `box_office_tracking_publication` (the existing publication gate protects last-good data in the meantime).
+
+## Rollback, upgrades, and disaster recovery
+
+- **Location rollback:** Stop affected schedules, drain active Modal calls, run `make rollback LOCATION='<location>'`, and redeploy the matching `main` commit SHA in the application's deployment workflow. See [operations](operations.md#roll-back-or-retire-a-location).
+- **Runtime rollback and upgrades:** Take a fresh encrypted backup (`make backup`) before any Dagster schema upgrade. After an upgrade, verify `make status`, all three code locations loaded, all nine schedules in their intended state, all nine sensors evaluating with zero errors, and a clean `chronos-probe.service` run.
+- **Disaster recovery (RPO ≤ 24 h, RTO ~15–30 min):** Encrypted PostgreSQL backups run daily at `03:00 UTC` via `chronos-backup.timer` (`pg_dump -Fc | age -r`) to a separate 30-day-retention Spaces bucket, with the private `age` identity kept off Chronos. Follow [operations](operations.md#database-backup-and-restore) on an isolated target with daemon disabled, `pg_restore --exit-on-error --single-transaction --no-owner --no-privileges`, and verify run/event counts before re-enabling schedules.
+
+## Tested scenarios and limitations
+
+Verified during rollout (2026-12-14 UTC):
+
+- **Infrastructure outage & recovery:** Controlled probe-timer suspension through grace and restoration delivered both outage and recovery emails from the dedicated outage sender.
+- **Application alert & recovery delivery:** Isolated ephemeral drills across `fiscal-pipeline`, `e4nf6`, and `box-office-tracking` delivered one incident email and one recovery email per location, suppressed duplicate alerts, withheld project heartbeats on failed read-only checks, and detected missed ticks.
+- **Daemon restart & queue policy:** Isolated Compose stack drill verified `run_monitoring_enabled=True`, `max_resume_run_attempts=0`, `max_concurrent_runs=1`, and clean daemon restart persistence with zero duplicate launches.
+- **Off-host encrypted restore:** Isolated local `pg_dump -Fc | age` → `age -d | pg_restore --exit-on-error --single-transaction` drill against the pinned PostgreSQL 17 image restored expected rows cleanly in under 15 seconds and cleaned up its temporary volume.
+- **Known limitations:** Live public-site UptimeRobot incident delivery remains untested on production monitors (monitors are active at 5-minute intervals); production ciphertext decryption uses the owner's off-host `age` identity when needed.
+
+## Host capacity and operating costs
+
+Measured on the production host (2026-12-14 UTC, all 6 containers healthy):
+
+- **Memory:** ~1,189 MiB used / 1,967 MiB total (~778 MiB available, 0 swap).
+- **Root disk:** 9.3 GiB used / 48 GiB total (20% used, 39 GiB free).
+- **Dagster PostgreSQL database:** ~11.9 MiB (18 runs, 437 event logs).
+- **Capacity decision:** Current Droplet sizing has comfortable headroom across RAM, disk, and database size; no resize is needed.
+- **Monthly operating cost summary:**
+  - DigitalOcean Droplet + weekly host backups: ~$14.40/month (estimate from provisioning spec; confirm against monthly invoice).
+  - Monitoring & alerting (Healthchecks.io 4 checks, UptimeRobot 5 monitors, Resend low-volume alerts, Tailscale personal tailnet): $0/month (Free tiers).
+  - Variable compute & object storage (Modal serverless runs, DigitalOcean Spaces buckets): billed by usage; track actual monthly totals from provider invoices separately from this public runbook.
