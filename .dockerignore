@@ -5,3 +5,4 @@
 dagster/*
 !dagster/dagster.yaml
 !dagster/workspace.yaml
+!dagster/application_queue.py

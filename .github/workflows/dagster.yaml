@@ -50,6 +50,7 @@ jobs:
           POSTGRES_PASSWORD: local-ci
         run: |
           docker build -t "$DAGSTER_IMAGE" .
+          docker run --rm -i "$DAGSTER_IMAGE" python - < dagster/check_queue.py
           docker compose -f dagster/compose.yaml config -q
           docker compose -f dagster/compose.yaml -f dagster/compose.tunnel.yaml config -q
           docker compose -f dagster/compose.yaml -f dagster/compose.workspace.yaml -f dagster/compose.fiscal-pipeline.yaml config -q
