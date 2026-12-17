@@ -36,9 +36,25 @@ Save the UUID-based Healthchecks.io ping URL in root-owned `/etc/chronos/heartbe
 ## Run watchdog, queue, and selective repair
 
 - **Watchdog:** Dagster marks runs stuck in `STARTING` for 5 minutes as failed, polls active workers every 30 seconds, disables automatic resume (`max_resume_run_attempts: 0`), and enforces a 150-hour global fallback with per-job `dagster/max_runtime` overrides.
-- **Queue:** `QueuedRunCoordinator` runs one job at a time (`max_concurrent_runs: 1`). Canonical scrapes and publication carry `dagster/priority=1`; read-only output checks and manual backfills run at `dagster/priority=-1` so scheduled work advances between batches.
+- **Queue** — Two runs globally, one per code location. Keep one location per application. The [coordinator](../dagster/application_queue.py) replaces any supplied `chronos/application` with the remote origin before enqueue and rejects missing origins. Leave this tag and `dagster/priority` untouched after submission.
+- **Priority** — Every eligible Box Office Tracking run takes the next free slot ahead of other applications, including checks, retries and backfills. Live scrapes and publication (201) outrank default Box Office work (200) and checks (199). The coordinator reserves priorities 100 and above for this location and caps other applications at 99. Equal priorities follow queue order. Active work finishes normally. If Box Office is already running, other applications can use the second slot.
 - **Missed schedules and failed runs:** Before retrying a failed or timed-out run, inspect Modal call history and any application writer lock (`state/account_id=<id>/writer.json` for `e4nf6`, `run_manifests/rt_snapshots/writer.lock` for RT, or the Modal orchestration state Dict). Re-execute from failure to reuse persisted step metadata and avoid duplicate remote calls.
 - **Stale or failed output checks:** Read the check's `issues` JSON metadata in Dagster. Spaces/S3, Google Sheets, and Supabase are authoritative over Dagster event logs. For stale canonical box-office input, re-run `box_office_tracking_canonical_scrape`, verify `canonical_inputs` passes, then re-run `box_office_tracking_publication` (the existing publication gate protects last-good data in the meantime).
+
+### Changing queue capacity
+
+1. Deploy the location-scoped e4Nf6 repair and fiscal validation sensors first. Confirm Box Office publication rejects stale canonical receipts. Check `free -m`, `docker stats --no-stream` and `make status` before proceeding.
+2. Record enabled schedules and sensors, pause them and backfills, and suspend manual submissions. Let queued, starting, running and canceling work finish. Verify zero outstanding runs, pending retries and remote writers. Reconcile disconnected calls before proceeding. Existing queue entries do not pass through submission again.
+3. Deploy the reviewed runtime through the Dagster workflow. Check daemon liveness, PostgreSQL readiness and all locations. Resume triggers in their recorded states. Check for missed ticks and verify run tags, overlap across locations and serialization within each location. Watch memory, swap, worker startup and daemon heartbeats during the first overlap.
+4. If pressure persists, a heartbeat fails or attribution is wrong, pause triggers immediately. Stop the daemon to halt dequeue if necessary. Let workers finish, reconcile remote calls and cancel only confirmed unstarted queued requests before replay. Restore `max_concurrent_runs: 1` in [dagster.yaml](../dagster/dagster.yaml) through a reviewed runtime release. Lowering the limit does not terminate workers. Verify one active run and another location queued before restoring triggers.
+
+### Queue verification
+
+Dagster 1.13.33 routes schedules (`_scheduler/scheduler.py`), sensors (`_daemon/sensor.py`), automatic retries (`_daemon/auto_run_reexecution`) and job and asset backfills (`_core/execution/{job_backfill,submit_asset_runs}.py`) through `instance.submit_run`. Manual GraphQL launches use the same coordinator. Direct Modal, CLI in-process execution and sensor evaluation itself bypass the queue. Keep direct writes outside scheduled work.
+
+The isolated Compose drill used PostgreSQL 17, DockerRunLauncher, six synthetic gRPC locations and in-process waits standing in for Modal. With five slots, submit A(+9), A(+8, conflicting application tag), B/C/D(+1), E(−1), F(+3) via GraphQL before dequeue. A/B/C/D/F overlapped. The second A and earlier low-priority E stayed queued. All seven finished. At two slots, two of three distinct locations ran together. After draining and restarting against the same database with one slot, one ran and two waited. Daemon liveness and PostgreSQL readiness passed during overlap.
+
+With the stack pinned to one CPU, five simultaneous workers took 29–31 seconds from submission to start. Aggregate Docker stats sampled every few seconds peaked near 1,705 MiB and saturated the core. Across two-worker samples the stack peaked near 1,291 MiB. With two slots both workers started in 10–11 seconds and briefly saturated the core. Use two slots on the 1 vCPU, 2 GiB host. Five leaves too little room for the OS, Docker and workload variation. These synthetic samples exclude host overhead and do not bound production peaks.
 
 ## Rollback, upgrades, and disaster recovery
 
@@ -53,7 +69,7 @@ Verified during rollout (2026-12-14 UTC):
 
 - **Infrastructure outage & recovery:** Controlled probe-timer suspension through grace and restoration delivered both outage and recovery emails from the dedicated outage sender.
 - **Application alert & recovery delivery:** Isolated ephemeral drills across `fiscal-pipeline`, `e4nf6`, and `box-office-tracking` delivered one incident email and one recovery email per location, suppressed duplicate alerts, withheld project heartbeats on failed read-only checks, and detected missed ticks.
-- **Daemon restart & queue policy:** Isolated Compose stack drill verified `run_monitoring_enabled=True`, `max_resume_run_attempts=0`, `max_concurrent_runs=1`, and clean daemon restart persistence with zero duplicate launches.
+- **Earlier single-slot restart drill:** Isolated Compose stack drill verified `run_monitoring_enabled=True`, `max_resume_run_attempts=0`, `max_concurrent_runs=1`, and clean daemon restart persistence with zero duplicate launches.
 - **Off-host encrypted restore:** Isolated local `pg_dump -Fc | age` → `age -d | pg_restore --exit-on-error --single-transaction` drill against the pinned PostgreSQL 17 image restored expected rows cleanly in under 15 seconds and cleaned up its temporary volume.
 - **Known limitations:** Live public-site UptimeRobot incident delivery remains untested on production monitors (monitors are active at 5-minute intervals); production ciphertext decryption uses the owner's off-host `age` identity when needed.
 
