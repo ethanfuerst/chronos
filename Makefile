@@ -8,12 +8,12 @@ export IMAGE
 .PHONY: deploy status logs backup rollback
 
 deploy:
-	@if [ -n "$$IMAGE" ]; then \
-	  test -n "$$LOCATION" || { echo 'Set LOCATION to a registered code location.' >&2; exit 1; }; \
-	  gh workflow run dagster.yaml --ref main -f operation=deploy -f location="$$LOCATION" -f image="$$IMAGE"; \
-	else \
-	  gh workflow run dagster.yaml --ref main -f operation=runtime; \
-	fi
+	@operation=deploy; \
+	  if [ -z "$$LOCATION" ] && [ -z "$$IMAGE" ]; then operation=runtime; fi; \
+	  OPERATION="$$operation" bash deploy/validate-release.sh >/dev/null || exit 1; \
+	  set -- -f "operation=$$operation"; \
+	  if [ "$$operation" = deploy ]; then set -- "$$@" -f location="$$LOCATION" -f image="$$IMAGE"; fi; \
+	  gh workflow run dagster.yaml --ref main "$$@"
 
 status:
 	@test -n "$$CHRONOS_HOST" || { echo 'Set CHRONOS_HOST to your private SSH alias.' >&2; exit 1; }
@@ -28,5 +28,5 @@ backup:
 	ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -- "$$CHRONOS_HOST" 'sudo systemctl start chronos-backup.service'
 
 rollback:
-	@test -n "$$LOCATION" || { echo 'Set LOCATION to a registered code location.' >&2; exit 1; }
+	@OPERATION=rollback bash deploy/validate-release.sh >/dev/null
 	gh workflow run dagster.yaml --ref main -f operation=rollback -f location="$$LOCATION"

@@ -76,11 +76,12 @@ jobs:
         name: Publish locked images
         env:
           GH_TOKEN: ${{ github.token }}
-          OPERATION: ${{ inputs.operation || 'runtime' }}
+          OPERATION: ${{ github.event_name == 'push' && 'runtime' || inputs.operation }}
           LOCATION: ${{ inputs.location }}
           IMAGE: ${{ inputs.image }}
         run: |
           set -euo pipefail
+          package=$(bash deploy/validate-release.sh)
           repository="ghcr.io/${GITHUB_REPOSITORY,,}"
           case "$OPERATION" in
             runtime)
@@ -92,17 +93,9 @@ jobs:
               [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
               echo "runtime=$repository@$digest" >> "$GITHUB_OUTPUT" ;;
             deploy|rollback)
-              case "$LOCATION" in
-                fiscal-pipeline) package=fiscal-pipeline-dagster-private ;;
-                e4nf6) package=e4nf6-dagster ;;
-                box-office-tracking) package=box-office-tracking-dagster ;;
-                *) exit 1 ;;
-              esac
               visibility=$(gh api "users/$GITHUB_REPOSITORY_OWNER/packages/container/$package" --jq .visibility)
               [[ $visibility == private ]] || { echo "Code location package must be private."; exit 1; }
-              location_repository="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$package"
               if [[ $OPERATION == deploy ]]; then
-                [[ ${IMAGE%@*} == "$location_repository" && ${IMAGE#*@} =~ ^sha256:[a-f0-9]{64}$ ]]
                 echo "location_image=$IMAGE" >> "$GITHUB_OUTPUT"
               else
                 echo 'location_image=rollback' >> "$GITHUB_OUTPUT"
