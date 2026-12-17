@@ -9,6 +9,7 @@
 | 1Password | Operator copies of credentials, SSH details and backend settings. |
 | GitHub | A ruleset for `main` and two deployment environments, `terraform-production` and `terraform-destructive`. Each holds its own API token and uses the same state backend. |
 | Tailscale | A private network for the operator workstation and the host. The host joins after its first boot. |
+| Cloudflare | DNS zone, remotely managed Tunnel, and Zero Trust Access application with OAuth identity provider and single-user allowlist for authenticated browser access to Dagster (Free tiers, $0/month). |
 
 ## Managed by Terraform
 

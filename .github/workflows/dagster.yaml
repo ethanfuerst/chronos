@@ -46,14 +46,16 @@ jobs:
           FISCAL_PIPELINE_IMAGE: fiscal-pipeline:ci
           E4NF6_IMAGE: e4nf6:ci
           BOX_OFFICE_TRACKING_IMAGE: box-office-tracking:ci
+          CLOUDFLARE_TUNNEL_TOKEN: local-ci
           POSTGRES_PASSWORD: local-ci
         run: |
           docker build -t "$DAGSTER_IMAGE" .
           docker compose -f dagster/compose.yaml config -q
+          docker compose -f dagster/compose.yaml -f dagster/compose.tunnel.yaml config -q
           docker compose -f dagster/compose.yaml -f dagster/compose.workspace.yaml -f dagster/compose.fiscal-pipeline.yaml config -q
           docker compose -f dagster/compose.yaml -f dagster/compose.workspace.yaml -f dagster/compose.e4nf6.yaml config -q
           docker compose -f dagster/compose.yaml -f dagster/compose.workspace.yaml -f dagster/compose.box-office-tracking.yaml config -q
-          docker compose -f dagster/compose.yaml -f dagster/compose.workspace.yaml -f dagster/compose.fiscal-pipeline.yaml -f dagster/compose.e4nf6.yaml -f dagster/compose.box-office-tracking.yaml config -q
+          docker compose -f dagster/compose.yaml -f dagster/compose.workspace.yaml -f dagster/compose.tunnel.yaml -f dagster/compose.fiscal-pipeline.yaml -f dagster/compose.e4nf6.yaml -f dagster/compose.box-office-tracking.yaml config -q
 
   publish:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
