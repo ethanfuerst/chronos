@@ -65,20 +65,170 @@ During an idle window, use `docker system df -v` to inspect usage. Confirm there
 
 Before a Dagster schema upgrade, run `sudo systemctl start chronos-backup.service` on the host and verify the new private object. The daily timer runs at 03:00 UTC. Inspect failures privately with `sudo journalctl -u chronos-backup.service`. The backup streams a custom PostgreSQL dump through age and uploads ciphertext to `dagster/` in a separate bucket with a 30-day expiration rule. Keep the recovery identity off the host. The root-only `/etc/chronos/backup.env` contains only `SPACES_REGION`, `BACKUP_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and the public `AGE_RECIPIENT`. Use a key restricted to objects in the backup bucket.
 
-Restore the downloaded archive on a trusted workstation into an empty, isolated database using the pinned PostgreSQL image. Start only PostgreSQL in a separate Compose project. Leave the daemon and code locations stopped. Set `RESTORE_PROJECT` to a unique local project name, `IDENTITY_FILE` to the private recovery identity file, and `ARCHIVE` to the downloaded ciphertext. Run the following in Bash from the repository root with disposable Compose credentials and image settings.
+Run the drill from the repository root on a trusted workstation with an isolated local Docker engine, Docker Compose, Bash, jq, OpenSSL and age. Select the intended local Docker context and record its name and engine ID with `docker context show` and `docker info --format '{{.ID}}'`. Use a dedicated engine you can keep free of concurrent changes during the drill. Keep the archive and off-host recovery identity in separate readable files.
+
+Save this block as `~/chronos-restore-drill.sh`. It starts only PostgreSQL and saves a local cleanup receipt before reading the archive.
 
 ```bash
-set -o pipefail
-age -d -i "$IDENTITY_FILE" "$ARCHIVE" |
-  docker compose -p "$RESTORE_PROJECT" -f dagster/compose.yaml exec -T postgres \
-    pg_restore --exit-on-error --single-transaction --no-owner --no-privileges -U dagster -d dagster
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+action=${1:-}
+case "$action:$#" in
+  restore:9 | cleanup:5) ;;
+  *) die 'Supply the restore or cleanup arguments shown below.' ;;
+esac
+context=$2
+engine=$3
+RESTORE_PROJECT=$4
+[[ $RESTORE_PROJECT =~ ^restore-[0-9a-f]{24}$ ]] || die 'Invalid restore project.'
+for override in DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH "${!COMPOSE_@}"; do
+  [[ -z ${!override+x} ]] || die "Unset $override before running the drill."
+done
+export COMPOSE_DISABLE_ENV_FILE=1
+export DAGSTER_IMAGE=chronos-drill:local
+export POSTGRES_PASSWORD=disposable-drill-only
+
+current_context=$(docker context show)
+[[ -n $context && $current_context == "$context" ]] || die 'Wrong Docker context.'
+endpoint=$(docker context inspect "$context" --format '{{.Endpoints.docker.Host}}')
+[[ $endpoint == unix:///* && -S ${endpoint#unix://} ]] || die 'Expected a local Unix socket.'
+docker() { command docker --host "$endpoint" "$@"; }
+compose() { docker compose -p "$RESTORE_PROJECT" -f dagster/compose.yaml "$@"; }
+check_engine() {
+  actual_engine=$(docker info --format '{{.ID}}')
+  [[ -n $engine && $actual_engine == "$engine" ]] || die 'Wrong Docker engine.'
+}
+check_engine
+
+volume="${RESTORE_PROJECT}_database"
+network="${RESTORE_PROJECT}_default"
+label="com.docker.compose.project=$RESTORE_PROJECT"
+compose config --format json | jq -e --arg project "$RESTORE_PROJECT" --arg volume "$volume" --arg network "$network" '
+  .name == $project and .volumes.database.name == $volume and
+  (.volumes.database.external // false | not) and
+  .networks.default.name == $network and (.networks.default.external // false | not) and
+  (.services.postgres.volumes | any(.type == "volume" and .source == "database" and .target == "/var/lib/postgresql/data"))
+' >/dev/null || die 'Unexpected Compose project, volume or network.'
+
+project_resources() {
+  local filter
+  for filter in "label=$label" "name=^${RESTORE_PROJECT}[-_]" "name=^${RESTORE_PROJECT}$"; do
+    docker container ls -a --no-trunc --filter "$filter" --format 'container {{.ID}}' || return
+    docker network ls --no-trunc --filter "$filter" --format 'network {{.ID}}' || return
+    docker volume ls --filter "$filter" --format 'volume {{.Name}}' || return
+  done | LC_ALL=C sort -u
+}
+
+volume_identity() {
+  docker volume inspect "$volume" | jq -ceS --arg project "$RESTORE_PROJECT" --arg volume "$volume" '
+    .[0] | select(.Name == $volume and .Driver == "local" and .Scope == "local" and
+      .Labels["com.docker.compose.project"] == $project and
+      .Labels["com.docker.compose.volume"] == "database" and (.CreatedAt | length > 0)) |
+    {Name, CreatedAt, Mountpoint, Labels}
+  '
+}
+
+read_resources() {
+  container=$(docker container ls -aq --no-trunc --filter "label=$label")
+  [[ $container =~ ^[0-9a-f]{64}$ ]] || die 'Expected one project container.'
+  docker container inspect "$container" | jq -e --arg project "$RESTORE_PROJECT" --arg volume "$volume" --arg network "$network" '
+    .[0] | .Config.Labels["com.docker.compose.project"] == $project and
+      .Config.Labels["com.docker.compose.service"] == "postgres" and
+      (.Mounts | length == 1 and any(.Type == "volume" and .Name == $volume and .Destination == "/var/lib/postgresql/data")) and
+      (.NetworkSettings.Networks | keys == [$network])
+  ' >/dev/null || die 'Unexpected PostgreSQL container, mount or network.'
+  network_id=$(docker network inspect "$network" | jq -er --arg project "$RESTORE_PROJECT" --arg name "$network" --arg container "$container" '
+    .[0] | select(.Name == $name and .Labels["com.docker.compose.project"] == $project and
+      .Labels["com.docker.compose.network"] == "default" and
+      ((.Containers // {}) | keys - [$container] | length == 0)) | .Id | select(length == 64)
+  ')
+  volume_info=$(volume_identity)
+  inventory=$(project_resources)
+  [[ $inventory == "$(printf 'container %s\nnetwork %s\nvolume %s' "$container" "$network_id" "$volume")" ]] ||
+    die 'Missing or unexpected project resources.'
+  attached=$(docker container ls -aq --no-trunc --filter "volume=$volume")
+  [[ $attached == "$container" ]] || die 'Unexpected database volume attachments.'
+}
+
+receipt_contents() {
+  jq -nS --arg context "$context" --arg endpoint "$endpoint" --arg engine "$engine" \
+    --arg project "$RESTORE_PROJECT" --arg container "$container" --arg network "$network_id" \
+    --argjson volume "$volume_info" '{context: $context, endpoint: $endpoint, engine: $engine,
+      project: $project, container: $container, network: $network, volume: $volume}'
+}
+
+if [[ $action == cleanup ]]; then
+  receipt=$5
+  [[ -f $receipt && -r $receipt ]] || die 'Missing cleanup receipt.'
+  read_resources
+  saved=$(cat -- "$receipt")
+  live=$(receipt_contents)
+  [[ $saved == "$live" ]] || die 'Cleanup receipt does not match the live project.'
+  check_engine
+  docker container stop "$container"
+  docker container rm "$container"
+  docker network rm "$network_id"
+  check_engine
+  live_volume=$(volume_identity)
+  [[ $live_volume == "$volume_info" ]] || die 'Database volume identity changed.'
+  docker volume rm "$volume"
+  exit
+fi
+
+ARCHIVE=$5
+IDENTITY_FILE=$6
+run_id=$7
+expected_runs=$8
+expected_events=$9
+[[ -f $ARCHIVE && -r $ARCHIVE && -f $IDENTITY_FILE && -r $IDENTITY_FILE ]] ||
+  die 'Expected readable archive and identity files.'
+[[ -n $run_id && $expected_runs == 1 && $expected_events =~ ^[1-9][0-9]*$ ]] ||
+  die 'Supply a known run ID, one run and its positive event count.'
+inventory=$(project_resources)
+[[ -z $inventory ]] || die 'Restore project already has resources.'
+check_engine
+printf 'Restore project: %s\n' "$RESTORE_PROJECT"
+compose up -d --wait postgres
+read_resources
+state=$(docker container inspect --format '{{.State.Running}} {{.State.Health.Status}}' "$container")
+[[ $state == 'true healthy' ]] || die 'PostgreSQL is not healthy.'
+receipt=$(mktemp "${TMPDIR:-/tmp}/chronos-restore.XXXXXXXX")
+receipt_contents >"$receipt"
+printf 'Cleanup receipt: %s\n' "$receipt"
+
+if ! age -d -i "$IDENTITY_FILE" "$ARCHIVE" |
+  compose exec -T postgres pg_restore --exit-on-error --single-transaction --no-owner --no-privileges -U dagster -d dagster; then
+  die 'Decrypt or restore failed. Keep the archive, identity and cleanup receipt.'
+fi
+counts=$(compose exec -T postgres psql -XAt -v ON_ERROR_STOP=1 -v "run_id=$run_id" -U dagster -d dagster <<'SQL'
+SELECT (SELECT count(*) FROM runs WHERE run_id = :'run_id'),
+       (SELECT count(*) FROM event_logs WHERE run_id = :'run_id');
+SQL
+)
+[[ $counts == "$expected_runs|$expected_events" ]] || die 'Unexpected run or event count.'
+printf 'Verified run and event counts: %s\n' "$counts"
 ```
 
-Verify a known run and its events before cutover. To clean up the local restore, use the same project name to stop the database and remove only the temporary database volume.
+Generate a fresh project and replace the example arguments with your recorded context and engine ID, ciphertext and identity paths, and a known run ID and its expected event count.
 
 ```bash
-docker compose -p "$RESTORE_PROJECT" -f dagster/compose.yaml down
-docker volume rm "${RESTORE_PROJECT}_database"
+RESTORE_PROJECT="restore-$(openssl rand -hex 12)"
+bash ~/chronos-restore-drill.sh restore '<context>' '<engine-id>' "$RESTORE_PROJECT" \
+  '/path/to/backup.dump.age' '/path/to/recovery-identity.txt' '<run-id>' 1 '<event-count>'
 ```
+
+Stop at the verified counts. If decrypt, restore or verification fails, inspect the error output privately. On the same verified context and engine, use the disposable exports from the script with `docker compose -p "$RESTORE_PROJECT" -f dagster/compose.yaml ps -a` or replace `ps -a` with `logs postgres`. Keep the original archive and the off-host identity. Generate a fresh project for each retry. If startup failed before a receipt was printed, review the partial resources separately.
+
+Keep the printed project and receipt path in a private location. To clean up from a new shell, select the same context, return to the repository root and substitute the original values. The script compares the receipt with live resources before teardown and checks the volume again before removal.
+
+```bash
+bash ~/chronos-restore-drill.sh cleanup '<context>' '<engine-id>' '<restore-project>' '<cleanup-receipt-path>'
+```
+
+### Host backup and rollback
 
 Keep schedules disabled until outstanding writes have been reconciled with Spaces. An incompatible schema requires a matching pre-upgrade database and runtime. Image rollback alone leaves the migrated database intact. Compute logs live in the Docker volume outside PostgreSQL. Recover them separately from a weekly Droplet backup if needed. Restore the host backup into an isolated Droplet and copy the compute-log data back during a maintenance window.
