@@ -4,6 +4,8 @@ umask 077
 
 location=$1
 image=$2
+rollback=false
+[[ $image != rollback ]] || rollback=true
 case "$location" in
   fiscal-pipeline) key=FISCAL_PIPELINE_IMAGE; package='ethanfuerst/fiscal-pipeline-dagster-private' ;;
   e4nf6) key=E4NF6_IMAGE; package='ethanfuerst/e4nf6-dagster' ;;
@@ -21,10 +23,11 @@ cd /opt/chronos/current
 # shellcheck source=deploy/compose.sh
 source deploy/compose.sh
 current=$(sed -n "s/^${key}=//p" images.env)
-if [[ $image == rollback ]]; then
+pattern="^ghcr\.io/$package@sha256:[a-f0-9]{64}$"
+if $rollback; then
+  [[ $current =~ $pattern ]] || exit 1
   image=$(sed -n "s/^PREVIOUS_${key}=//p" images.env)
 fi
-pattern="^ghcr\.io/$package@sha256:[a-f0-9]{64}$"
 [[ $image =~ $pattern ]] || exit 1
 if [[ -n $current ]]; then
   [[ $current =~ $pattern && ${image%@*} == "${current%@*}" ]] || exit 1
@@ -32,13 +35,14 @@ fi
 
 candidate=$(mktemp .images.XXXXXXXX)
 trap 'rm -f -- "$candidate" dagster/.workspace.next' EXIT
-cp images.env "$candidate"
-if [[ $image != "$current" ]]; then
+if $rollback || [[ $image != "$current" ]]; then
   sed "/^${key}=/d; /^PREVIOUS_${key}=/d" images.env > "$candidate"
   printf '%s=%s\n' "$key" "$image" >> "$candidate"
-  if [[ -n $current ]]; then
+  if ! $rollback && [[ -n $current ]]; then
     printf 'PREVIOUS_%s=%s\n' "$key" "$current" >> "$candidate"
   fi
+else
+  cp images.env "$candidate"
 fi
 
 docker pull "$image"
