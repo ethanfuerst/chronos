@@ -109,6 +109,13 @@ def test_dispatch(tmp_path, operation, location, image, valid):
     if image:
         expected += ['-f', f'image={image}']
     assert calls.read_text().splitlines() == expected
+    if operation == 'runtime':
+        calls.unlink()
+        result = subprocess.run(
+            ['make', 'deploy', 'LOCATION=$x'], cwd=ROOT, env=env, capture_output=True
+        )
+        assert result.returncode != 0
+        assert not calls.exists()
 
 
 def test_location_releases(tmp_path):

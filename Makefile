@@ -1,6 +1,8 @@
 SHELL := /bin/sh
 .DEFAULT_GOAL := status
 
+override LOCATION := $(value LOCATION)
+override IMAGE := $(value IMAGE)
 export CHRONOS_HOST
 export LOCATION
 export IMAGE
