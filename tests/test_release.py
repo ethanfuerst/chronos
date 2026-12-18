@@ -195,3 +195,216 @@ fi
     activate('rollback', a)  # The caller loses this successful response.
     activate(c, c, a)  # The new rollback would replace C with A.
     activate(a, a, c)  # Explicitly deploy A after reviewing C and both pins.
+
+
+@pytest.fixture
+def queued_release(tmp_path):
+    def git(cwd, *args):
+        return subprocess.check_output(['git', '-C', cwd, *args], text=True).strip()
+
+    origin = tmp_path / 'origin'
+    origin.mkdir()
+    git(origin, 'init', '--object-format=sha256', '-b', 'main')
+    git(origin, 'config', 'user.name', 'Fixture')
+    git(origin, 'config', 'user.email', 'fixture@example.invalid')
+    (origin / 'infra').touch()
+    (origin / 'deploy').mkdir()
+    for name in ('validate-release.sh', 'check-infrastructure.py'):
+        (origin / 'deploy' / name).write_bytes((ROOT / 'deploy' / name).read_bytes())
+    git(origin, 'add', '.')
+    git(origin, 'commit', '-m', 'A')
+    checkout = tmp_path / 'checkout'
+    git(tmp_path, 'clone', str(origin), str(checkout))
+    a = git(origin, 'rev-parse', 'HEAD')
+    revisions = [a]
+    for label in 'BCD':
+        if label == 'C':
+            policy = origin / 'deploy/validate-release.sh'
+            policy.write_text(
+                policy.read_text().replace(
+                    '[[ ${IMAGE-} =~ $pattern ]]',
+                    f'[[ ${{IMAGE-}} =~ $pattern && $IMAGE != {reference(PACKAGE, "b")} ]]',
+                )
+            )
+        if label == 'D':
+            (origin / 'infra').write_text('new infrastructure')
+        git(origin, 'commit', '-am', label, '--allow-empty')
+        revisions.append(git(origin, 'rev-parse', 'HEAD'))
+
+    workflow = (ROOT / '.github/workflows/dagster.yaml').read_text()
+    deploy = workflow.split('\n  deploy:', 1)[1]
+    preflight = deploy.split('run: |\n', 1)[1].split('      - uses:', 1)[0]
+    ssh = deploy.split('run: |\n', 2)[2]
+    assert "github.event_name == 'push' && 'runtime' || inputs.operation" in deploy
+
+    scripts = {
+        'gh': """#!/usr/bin/env bash
+set -eu
+if [[ $2 == --paginate ]]; then
+  shift 2
+fi
+case "$2" in
+  users/*)
+    echo "package $(git rev-parse HEAD) ${2##*/}" >> "$CALLS"
+    if read -r next < "$CHANGES"; then
+      git -C "$ORIGIN" update-ref refs/heads/main "$next"
+      tail -n +2 "$CHANGES" > "$CHANGES.tmp"
+      mv "$CHANGES.tmp" "$CHANGES"
+    fi
+    [[ $VISIBILITY != error ]] || exit 1
+    echo "$VISIBILITY" ;;
+  */commits/main)
+    [[ $APPLIED != api-error ]] || exit 75
+    git -C "$ORIGIN" rev-parse main ;;
+  */actions/*)
+    printf '[{"total_count":1,"workflow_runs":[{"run_started_at":"2026-01-01","event":"push","conclusion":"success","head_sha":"%s"}]}]\n' "$APPLIED" ;;
+  *) exit 2 ;;
+esac
+""",
+        'ssh': """#!/usr/bin/env bash
+echo "ssh $(git rev-parse HEAD) ${!#}" >> "$CALLS"
+""",
+    }
+    for name, script in scripts.items():
+        executable = tmp_path / name
+        executable.write_text(script)
+        executable.chmod(0o755)
+
+    def run(
+        head,
+        *,
+        advance=(),
+        operation='deploy',
+        location=LOCATION,
+        image=IMAGE,
+        visibility='private',
+        applied=a,
+        published=None,
+    ):
+        git(origin, 'update-ref', 'refs/heads/main', head)
+        git(checkout, 'checkout', '--detach', a)
+        calls = tmp_path / 'calls'
+        changes = tmp_path / 'changes'
+        changes.write_text(''.join(sha + '\n' for sha in advance))
+        (checkout / 'dagster').mkdir()
+        env = dict(
+            os.environ,
+            PATH=f"{tmp_path}:{os.environ['PATH']}",
+            CALLS=str(calls),
+            ORIGIN=str(origin),
+            CHANGES=str(changes),
+            VISIBILITY=visibility,
+            APPLIED=applied,
+            GITHUB_SHA=a,
+            GITHUB_SERVER_URL='https://github.com',
+            GITHUB_REPOSITORY='example/chronos',
+            GITHUB_REPOSITORY_OWNER='fixture',
+            GH_TOKEN='fixture',
+            OPERATION=operation,
+            LOCATION=location,
+            IMAGE=image,
+            LOCATION_IMAGE=image if published is None else published,
+            RUNTIME_IMAGE=IMAGE if operation == 'runtime' else '',
+            SSH_KEY='fixture',
+            KNOWN_HOSTS='fixture',
+            RUNNER_TEMP=str(tmp_path),
+        )
+        result = subprocess.run(
+            ['bash', '-c', 'bash -c "$PREFLIGHT" && bash -c "$DEPLOY"'],
+            cwd=checkout,
+            env=dict(
+                env, PREFLIGHT=textwrap.dedent(preflight), DEPLOY=textwrap.dedent(ssh)
+            ),
+            capture_output=True,
+            text=True,
+        )
+        return result, calls.read_text().splitlines() if calls.exists() else []
+
+    return revisions, run
+
+
+@pytest.mark.parametrize('scenario', ['queued', 'refresh', 'policy', 'drift'])
+def test_queued_deploy(queued_release, scenario):
+    (_, b, c, d), run = queued_release
+    image = reference(PACKAGE, 'b') if scenario == 'policy' else IMAGE
+    advances = {'queued': (), 'refresh': (c,), 'policy': (c,), 'drift': (c, d)}
+    result, calls = run(b, advance=advances[scenario], image=image)
+    assert calls.pop(0) == f'package {b} {PACKAGE}'
+    if scenario in {'refresh', 'drift'}:
+        assert calls.pop(0) == f'package {c} {PACKAGE}'
+    if scenario == 'drift':
+        assert result.returncode == 75
+        assert f'expected {c}, observed {d}' in result.stderr
+        assert not calls
+    elif scenario == 'policy':
+        assert result.returncode == 1
+        assert 'Expected runtime' in result.stderr
+        assert not calls
+    else:
+        assert result.returncode == 0, result.stderr
+        revision = b if scenario == 'queued' else c
+        assert calls == [
+            f"ssh {revision} bash /opt/chronos/current/deploy/location.sh '{LOCATION}' '{IMAGE}'"
+        ]
+
+
+@pytest.mark.parametrize(
+    'overrides',
+    [
+        {'location': 'unknown'},
+        {'image': IMAGE[:-1]},
+        {'image': reference(PACKAGES[1][1])},
+        {'visibility': 'public'},
+        {'visibility': 'error'},
+        {'applied': 'api-error'},
+        {'operation': 'runtime', 'image': '', 'location': ''},
+        {
+            'operation': 'rollback',
+            'image': '',
+            'location': 'unknown',
+            'published': 'rollback',
+        },
+        {'operation': 'rollback', 'published': 'rollback'},
+        {'operation': 'rollback', 'image': '', 'published': 'rollback'},
+    ],
+)
+def test_preflight_rejects_before_ssh(queued_release, overrides):
+    (a, b, _, _), run = queued_release
+    invalid_rollback = overrides.get('operation') == 'rollback' and (
+        overrides.get('image', IMAGE) or overrides.get('location', LOCATION) != LOCATION
+    )
+    result, calls = run(a if invalid_rollback else b, **overrides)
+    assert result.returncode != 0
+    if invalid_rollback:
+        assert 'Expected runtime' in result.stderr
+    assert calls in ([], [f'package {b} {PACKAGE}'])
+
+
+def test_unapplied_infrastructure_rejects_before_ssh(queued_release):
+    (_, _, c, d), run = queued_release
+    result, calls = run(d, applied=c)
+    assert result.returncode == 1
+    assert calls == [f'package {d} {PACKAGE}']
+    assert 'merge-base' in result.stderr
+
+
+@pytest.mark.parametrize('operation', ['rollback', 'runtime'])
+def test_event_bound_deployment(queued_release, operation):
+    (a, _, _, _), run = queued_release
+    runtime = operation == 'runtime'
+    result, calls = run(
+        a,
+        operation=operation,
+        image='',
+        location='' if runtime else LOCATION,
+        published='' if runtime else 'rollback',
+    )
+    assert result.returncode == 0, result.stderr
+    command = (
+        f"bash deploy/install.sh '{a}' '{IMAGE}'"
+        if runtime
+        else f"bash /opt/chronos/current/deploy/location.sh '{LOCATION}' 'rollback'"
+    )
+    assert len(calls) == 1
+    assert calls[0].startswith(f'ssh {a} ')
+    assert calls[0].endswith(command)

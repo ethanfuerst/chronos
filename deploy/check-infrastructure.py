@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -8,11 +9,14 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def require_apply():
+def require_apply(head):
     repo = os.environ['GITHUB_REPOSITORY']
-    head = os.environ['GITHUB_SHA']
-    if output('gh', 'api', f'repos/{repo}/commits/main', '--jq', '.sha') != head:
-        sys.exit('Deploy the current main revision.')
+    observed = output('gh', 'api', f'repos/{repo}/commits/main', '--jq', '.sha')
+    if not re.fullmatch(r'[0-9a-f]+', observed) or len(observed) != len(head):
+        sys.exit('Cannot resolve the current main revision.')
+    if observed != head:
+        print(f'Main advanced: expected {head}, observed {observed}.', file=sys.stderr)
+        sys.exit(os.EX_TEMPFAIL)
 
     revision = output(
         'git',
@@ -67,4 +71,4 @@ def require_apply():
 
 
 if __name__ == '__main__':
-    require_apply()
+    require_apply(sys.argv[1] if len(sys.argv) > 1 else os.environ['GITHUB_SHA'])
