@@ -39,19 +39,15 @@ class ApplicationQueueTest(unittest.TestCase):
                 )
                 queued = queue.submit_run(SubmitRunContext(run, None))
                 self.assertEqual(queued.status, dg.DagsterRunStatus.QUEUED)
-                self.assertEqual(queued.tags['chronos/application'], name)
+                self.assertEqual(queued.tags['dagster/code_location'], name)
                 return queued
 
             movies = 'box-office-tracking'
-            submit('fiscal-pipeline', {})
-            other = submit(
-                'e4nf6', {'chronos/application': movies, 'dagster/priority': '999'}
-            )
+            fiscal = submit('fiscal-pipeline', {})
+            other = submit('e4nf6', {})
             audit = submit(movies, {'dagster/priority': '-1'})
             retry = submit(movies, audit.tags)
-            self.assertEqual(
-                retry.tags['dagster/priority'], audit.tags['dagster/priority']
-            )
+            self.assertEqual(retry.tags['dagster/priority'], '-1')
 
             daemon = QueuedRunCoordinatorDaemon(interval_seconds=5)
 
@@ -63,20 +59,17 @@ class ApplicationQueueTest(unittest.TestCase):
                     )
                 ]
 
-            self.assertEqual(next_runs(), [audit.run_id, other.run_id])
+            self.assertEqual(next_runs(), [fiscal.run_id, other.run_id])
             live = submit(movies, {'dagster/priority': '1'})
-            self.assertEqual(next_runs(), [live.run_id, other.run_id])
+            submit(movies, {'dagster/priority': '1', 'dagster/code_location': 'e4nf6'})
+            self.assertEqual(next_runs(), [live.run_id, fiscal.run_id])
 
             instance.create_run_for_job(
                 probe,
                 status=dg.DagsterRunStatus.STARTED,
-                tags={'chronos/application': 'fiscal-pipeline'},
+                remote_job_origin=live.remote_job_origin,
             )
-            self.assertEqual(next_runs(), [live.run_id])
-
-            local = instance.create_run_for_job(probe)
-            with self.assertRaises(ValueError):
-                queue.submit_run(SubmitRunContext(local, None))
+            self.assertEqual(next_runs(), [fiscal.run_id])
 
 
 if __name__ == '__main__':

@@ -15,12 +15,12 @@ compute_logs:
   config:
     base_dir: /var/log/dagster
 run_coordinator:
-  module: application_queue
-  class: ApplicationQueue
+  module: dagster.core.run_coordinator
+  class: QueuedRunCoordinator
   config:
     max_concurrent_runs: 2
     tag_concurrency_limits:
-      - key: chronos/application
+      - key: dagster/code_location
         value:
           applyLimitPerUniqueValue: true
         limit: 1
@@ -40,8 +40,6 @@ run_launcher:
     env_vars:
       - POSTGRES_PASSWORD
       - DAGSTER_NETWORK
-      - PYTHONPATH=/opt/chronos
     container_kwargs:
       volumes:
         - chronos_compute_logs:/var/log/dagster
-        - /opt/chronos/application_queue.py:/opt/chronos/application_queue.py:ro
