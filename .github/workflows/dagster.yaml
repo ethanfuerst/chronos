@@ -115,6 +115,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      packages: read
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         env:
@@ -122,10 +123,44 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify Terraform applied the current infrastructure
+      - name: Validate release and applied infrastructure
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 deploy/check-infrastructure.py
+          OPERATION: ${{ github.event_name == 'push' && 'runtime' || inputs.operation }}
+          LOCATION: ${{ inputs.location }}
+          IMAGE: ${{ inputs.image }}
+          LOCATION_IMAGE: ${{ needs.publish.outputs.location_image }}
+        run: |
+          set -euo pipefail
+          case "$OPERATION" in
+            deploy)
+              [[ $LOCATION_IMAGE == "$IMAGE" ]]
+              auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d "\n")
+              echo "::add-mask::$auth"
+              for attempt in 1 2; do
+                GIT_CONFIG_COUNT=1 \
+                GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" \
+                GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+                  git fetch --refmap= origin refs/heads/main
+                git checkout --detach FETCH_HEAD
+                revision=$(git rev-parse HEAD)
+                package=$(bash deploy/validate-release.sh)
+                visibility=$(gh api "users/$GITHUB_REPOSITORY_OWNER/packages/container/$package" --jq .visibility)
+                [[ $visibility == private ]] || { echo "Code location package must be private."; exit 1; }
+                status=0
+                python3 deploy/check-infrastructure.py "$revision" || status=$?
+                if [[ $status != 75 || $attempt == 2 ]]; then
+                  exit "$status"
+                fi
+              done ;;
+            rollback)
+              bash deploy/validate-release.sh > /dev/null
+              [[ $LOCATION_IMAGE == rollback ]]
+              python3 deploy/check-infrastructure.py ;;
+            runtime)
+              python3 deploy/check-infrastructure.py ;;
+            *) exit 1 ;;
+          esac
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
           oauth-client-id: ${{ secrets.TS_CLIENT_ID }}
@@ -148,14 +183,6 @@ jobs:
           # Expand validated image references on the runner.
           # shellcheck disable=SC2029
           if [[ -z $RUNTIME_IMAGE ]]; then
-            case "$LOCATION" in
-              fiscal-pipeline) package='ethanfuerst/fiscal-pipeline-dagster-private' ;;
-              e4nf6) package='ethanfuerst/e4nf6-dagster' ;;
-              box-office-tracking) package='ethanfuerst/box-office-tracking-dagster' ;;
-              *) exit 1 ;;
-            esac
-            pattern="^ghcr\.io/$package@sha256:[a-f0-9]{64}$"
-            [[ $LOCATION_IMAGE == rollback || $LOCATION_IMAGE =~ $pattern ]]
             command="bash /opt/chronos/current/deploy/location.sh '$LOCATION' '$LOCATION_IMAGE'"
             ssh "${ssh_args[@]}" "$command" > "$RUNNER_TEMP/deploy.log" 2>&1
           else
