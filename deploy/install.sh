@@ -31,7 +31,6 @@ install -d -m 0700 /etc/chronos/monitoring/{fiscal-pipeline,e4nf6,box-office-tra
 "${compose[@]}" stop daemon webserver
 "${compose[@]}" up -d --wait postgres
 "${compose[@]}" run --rm --no-deps webserver dagster instance migrate
-install -m 0644 dagster/application_queue.py /opt/chronos/application_queue.py
 "${compose[@]}" up -d --remove-orphans --wait --wait-timeout 240
 ln -s "$PWD" current
 mv -Tf current /opt/chronos/current

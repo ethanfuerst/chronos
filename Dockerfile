@@ -4,5 +4,4 @@ WORKDIR /opt/chronos
 ENV DAGSTER_HOME=/opt/chronos PATH="/opt/chronos/.venv/bin:$PATH"
 COPY pyproject.toml uv.lock ./
 RUN --mount=from=uv,source=/uv,target=/bin/uv uv sync --locked --no-dev --no-cache --no-install-project
-COPY dagster/dagster.yaml dagster/workspace.yaml dagster/application_queue.py ./
-ENV PYTHONPATH=/opt/chronos
+COPY dagster/dagster.yaml dagster/workspace.yaml ./
