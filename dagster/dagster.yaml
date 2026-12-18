@@ -40,6 +40,8 @@ run_launcher:
     env_vars:
       - POSTGRES_PASSWORD
       - DAGSTER_NETWORK
+      - PYTHONPATH=/opt/chronos
     container_kwargs:
       volumes:
         - chronos_compute_logs:/var/log/dagster
+        - /opt/chronos/application_queue.py:/opt/chronos/application_queue.py:ro
