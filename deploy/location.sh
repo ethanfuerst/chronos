@@ -46,29 +46,32 @@ else
   cp images.env "$candidate"
 fi
 
+compose_for_images images.env
+if ! check_release images.env; then
+  compose_for_images "$candidate"
+  check_release "$candidate" || exit 85
+  python3 deploy/probe.py --deployment "$candidate" "$location" || exit 85
+  mv "$candidate" images.env || exit 88
+  exit 0
+fi
 docker pull "$image"
 compose_for_images "$candidate"
 replace_location() {
   "${compose[@]}" up -d --no-deps --wait --wait-timeout 180 "$location" || return 84
-  "${compose[@]}" exec -T daemon python - "$location" "$image" <<'PY' || return 85
-import json
-import sys
-from dagster._grpc.client import DagsterGrpcClient
-from dagster._serdes import deserialize_value
-from dagster._grpc.types import ListRepositoriesResponse
-
-client = DagsterGrpcClient(host=sys.argv[1], port=4000)
-deserialize_value(client.list_repositories(), ListRepositoriesResponse)
-if json.loads(client.get_current_image())['current_image'] != sys.argv[2]:
-    sys.exit('Unexpected code location image')
-PY
   if [[ -z $current ]]; then
     write_workspace "$candidate" > dagster/.workspace.next || return 86
     mv dagster/.workspace.next dagster/workspace.active.yaml || return 86
     "${compose[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 180 webserver daemon || return 87
   fi
+  check_release "$candidate" || return 85
+  python3 deploy/probe.py --deployment "$candidate" "$location" || return 85
   mv "$candidate" images.env || return 88
 }
+
+if [[ $image == "$current" ]]; then
+  python3 deploy/probe.py --deployment images.env "$location" || exit 85
+  exit 0
+fi
 
 replace_location && exit 0
 status=$?
@@ -82,5 +85,11 @@ if [[ -z $current ]]; then
 else
   compose_for_images images.env || exit 90
   "${compose[@]}" up -d --no-deps --wait --wait-timeout 180 "$location" || exit 90
+fi
+check_release images.env || exit 90
+if [[ -n $current ]]; then
+  python3 deploy/probe.py --deployment images.env "$location" || exit 90
+else
+  python3 deploy/probe.py --deployment images.env || exit 90
 fi
 exit "$status"

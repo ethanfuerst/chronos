@@ -207,15 +207,15 @@ jobs:
             0) exit 0 ;;
             80) message='Stopping Dagster clients failed.' ;;
             81) message='Starting PostgreSQL failed.' ;;
-            82) message='Dagster database migration failed.' ;;
+            82) message='Dagster database migration or schema verification failed. Follow interrupted release recovery.' ;;
             83) message='Switching the runtime services failed.' ;;
             84) message='Replacing the code location failed.' ;;
-            85) message='Validating the code location failed.' ;;
+            85) message='Release validation failed. Follow interrupted release recovery.' ;;
             86) message='Updating the Dagster workspace failed.' ;;
             87) message='Recreating the Dagster clients failed.' ;;
             88) message='Promoting the release or image pins failed.' ;;
             89) message='Setting up Chronos timers failed.' ;;
-            90) message='Restoring the previous code location configuration failed.' ;;
+            90) message='Release containment or compensation failed. Follow interrupted release recovery.' ;;
             *) message='Deployment failed. Check the host privately before retrying.' ;;
           esac
           printf '%s\n' "$message" >&2
