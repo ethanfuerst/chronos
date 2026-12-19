@@ -756,3 +756,42 @@ esac
     repair = trace.read_text()
     assert 'instance migrate' not in repair
     assert 'is-active --quiet chronos-probe.timer' in repair
+
+
+@pytest.mark.parametrize('handler', ['install', 'location'])
+def test_locked_release_refuses_concurrent_mutation(tmp_path, handler):
+    import fcntl
+
+    lock_path = tmp_path / 'lock'
+    stub = tmp_path / 'flock'
+    stub.write_text(
+        f'#!{sys.executable}\n'
+        'import fcntl, sys\n'
+        'try:\n'
+        '    fcntl.flock(int(sys.argv[-1]), fcntl.LOCK_EX | fcntl.LOCK_NB)\n'
+        'except BlockingIOError:\n'
+        '    sys.exit(75)\n'
+    )
+    stub.chmod(0o755)
+    script = (
+        (ROOT / f'deploy/{handler}.sh')
+        .read_text()
+        .replace('/run/chronos.lock', '"$TEST_LOCK"')
+    )
+    args = (
+        [LOCATION, IMAGE] if handler == 'location' else ['a' * 64, reference('chronos')]
+    )
+    with lock_path.open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = subprocess.run(
+            ['bash', '-c', script, handler, *args],
+            cwd=tmp_path,
+            env=dict(
+                os.environ,
+                PATH=f'{tmp_path}:{os.environ["PATH"]}',
+                TEST_LOCK=str(lock_path),
+            ),
+            capture_output=True,
+        )
+    assert result.returncode == 1
+    assert not (tmp_path / 'images.env').exists()
