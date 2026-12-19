@@ -65,6 +65,23 @@ Run the [Make targets](../Makefile) from the repository root. Set `CHRONOS_HOST`
 
 During an idle window, use `docker system df -v` to inspect usage. Confirm there are no in-flight runs or deployments and coordinate with the deployment lock before cleanup. Review exited containers carrying the `dagster/run_id` label and remove only containers for verified terminal runs using `docker container rm <id>`. Check the current and previous digests in `images.env` and keep those images, the current runtime and PostgreSQL. Remove only inspected, unused image references with `docker image rm <reference>`. For aged build cache, use `docker builder prune --filter until=336h` during an idle build window. Retain volumes.
 
+## Recover an interrupted release
+
+1. Stop new release dispatches and let any queued deployment finish or cancel it before it can mutate the host. Pause affected schedules, or keep the Dagster clients stopped if migration may have started. On the host, check the holder of `/run/chronos.lock` with `sudo lslocks`. Wait for the holder to exit before changing anything.
+2. Privately compare the running Compose containers and their image IDs, health and workspace mounts with `readlink -f /opt/chronos/current`, that release’s `revision`, `images.env` and `dagster/workspace.active.yaml`. Check both clients’ mounted workspace contents and loaded locations. Compare active and previous pins with the intended release. A failed workflow can be a lost acknowledgement after promotion. A release can also switch containers before promotion leaves `current` pointing at the old release. Verify which happened before retrying. A completed rollback consumes its previous pin. If another release has happened since, choose and explicitly deploy the verified digest.
+
+| Reported stage | Safe next action |
+| --- | --- |
+| Stopping clients or starting PostgreSQL | Check which clients stopped and verify PostgreSQL health. Proceed with a new runtime dispatch only after verifying migration did not begin and confirming the target release. |
+| Database migration or runtime switch | Keep clients stopped while checking migration logs and schema compatibility against the intended runtime. Resume a compatible runtime through a new deployment once verified. For incompatible state, restore the matching verified pre-upgrade backup and runtime together using [database backup and restore](#database-backup-and-restore). |
+| Replacing or validating a location, updating the workspace, or recreating clients | Verify the recorded pin, actual location image, both workspace mounts and loaded repositories after compensation. Correct the cause before dispatching the explicitly chosen digest. For a runtime workspace failure, verify whether any services switched before dispatching again. |
+| Promoting the release or pins | Compare actual services, workspace and pins with the recorded and intended release. If they differ, keep affected schedules paused and restore a consistent configuration before dispatching. |
+| Setting up timers | Check whether the release was promoted successfully. If it was, repair the installed units from `current/deploy`, run `sudo systemctl daemon-reload` and enable and start the cleanup, backup and probe timers. Verify each timer is enabled and active. |
+| Restoring the previous location configuration | Keep affected schedules paused. Restore the recorded location image and workspace from the reviewed release, reconcile both clients and verify the loaded definitions before dispatching again. |
+| Generic failure or lost SSH connection | Inspect the host privately for an active lock holder and compare the live and recorded release before choosing the applicable recovery action above. |
+
+Reconcile in-flight Dagster runs and outstanding Modal or Spaces writes before resuming schedules. Check client health and confirm the expected repositories have loaded.
+
 ## Database backup and restore
 
 Before a Dagster schema upgrade, run `sudo systemctl start chronos-backup.service` on the host and verify the new private object. The daily timer runs at 03:00 UTC. Inspect failures privately with `sudo journalctl -u chronos-backup.service`. The backup streams a custom PostgreSQL dump through age and uploads ciphertext to `dagster/` in a separate bucket with a 30-day expiration rule. Keep the recovery identity off the host. The root-only `/etc/chronos/backup.env` contains only `SPACES_REGION`, `BACKUP_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and the public `AGE_RECIPIENT`. Use a key restricted to objects in the backup bucket.

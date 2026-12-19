@@ -408,3 +408,196 @@ def test_event_bound_deployment(queued_release, operation):
     assert len(calls) == 1
     assert calls[0].startswith(f'ssh {a} ')
     assert calls[0].endswith(command)
+
+
+@pytest.mark.parametrize(
+    'handler,failure,compensation_fails,status',
+    [
+        ('install', 'stop', False, 80),
+        ('install', 'postgres', False, 81),
+        ('install', 'run', False, 82),
+        ('install', 'switch', False, 83),
+        ('install', 'timers', False, 89),
+        ('install', 'pull', False, 1),
+        ('location', 'replace', False, 84),
+        ('location', 'exec', False, 85),
+        ('location', 'workspace', False, 86),
+        ('location', 'clients', False, 87),
+        ('location', 'promote', False, 88),
+        ('location', 'exec', True, 90),
+        ('location', 'pull', False, 1),
+    ],
+)
+def test_host_failure_stage(tmp_path, handler, failure, compensation_fails, status):
+    release = tmp_path / 'release'
+    (release / 'deploy').mkdir(parents=True)
+    (release / 'dagster').mkdir()
+    (release / 'images.env').touch()
+    (release / 'dagster/workspace.yaml').touch()
+    (tmp_path / 'backup.env').write_text('fixture')
+    compose = (ROOT / 'deploy/compose.sh').read_text()
+    (release / 'deploy/compose.sh').write_text(compose)
+    script = (
+        (ROOT / f'deploy/{handler}.sh')
+        .read_text()
+        .replace('/run/chronos.lock', '"$TEST_ROOT/lock"')
+        .replace('/opt/chronos/current', '"$TEST_ROOT/release"')
+        .replace('/etc/chronos/backup.env', '"$TEST_ROOT/backup.env"')
+    )
+    stub = tmp_path / 'stub'
+    stub.write_text(
+        """#!/usr/bin/env bash
+set -eu
+case ${0##*/}:$* in
+  docker:pull*|docker:*' pull') stage=pull ;;
+  docker:*' stop '*) stage=stop ;;
+  docker:*' up '*postgres) stage=postgres ;;
+  docker:*' run '*) stage=run ;;
+  docker:*' --remove-orphans '*) stage=switch ;;
+  docker:*' --force-recreate '*) stage=clients ;;
+  docker:*' rm '*)
+    [[ $COMPENSATION_FAILS == False ]] || exit 89
+    touch "$TEST_ROOT/restoring"
+    stage=remove ;;
+  docker:*' up '*) stage=replace ;;
+  docker:*' exec '*) stage=exec ;;
+  cat:*workspace.fiscal-pipeline*) stage=workspace ;;
+  mv:-Tf*) exit 0 ;;
+  mv:*'.images.'*) stage=promote ;;
+  systemctl:enable*) stage=timers ;;
+  *) stage=other ;;
+esac
+if [[ $stage == "$FAILURE" && ! -e $TEST_ROOT/restoring ]]; then
+  printf 'private-fixture stdout\n'
+  printf 'private-fixture stderr\n' >&2
+  exit 89
+fi
+if [[ ${0##*/} == mv || ${0##*/} == cat ]]; then
+  exec "/bin/${0##*/}" "$@"
+fi
+"""
+    )
+    stub.chmod(0o755)
+    for name in (
+        'age',
+        'python3',
+        'flock',
+        'docker',
+        'install',
+        'systemctl',
+        'mv',
+        'cat',
+    ):
+        (tmp_path / name).symlink_to(stub)
+    (release / 'dagster/workspace.fiscal-pipeline.yaml').touch()
+    args = (
+        [LOCATION, IMAGE] if handler == 'location' else ['a' * 64, reference('chronos')]
+    )
+    result = subprocess.run(
+        ['bash', '-c', script, handler, *args],
+        cwd=release,
+        env=dict(
+            os.environ,
+            PATH=f"{tmp_path}:{os.environ['PATH']}",
+            TEST_ROOT=str(tmp_path),
+            FAILURE=failure,
+            COMPENSATION_FAILS=str(compensation_fails),
+        ),
+        capture_output=True,
+    )
+    assert result.returncode == status, result.stderr
+    assert b'private-fixture' in result.stdout or b'private-fixture' in result.stderr
+
+
+@pytest.mark.parametrize(
+    'runtime,local_status,remote_status,extract_status,message',
+    [
+        (True, 0, 80, 0, 'Stopping Dagster clients failed.'),
+        (True, 0, 81, 0, 'Starting PostgreSQL failed.'),
+        (True, 0, 82, 0, 'Dagster database migration failed.'),
+        (True, 0, 83, 0, 'Switching the runtime services failed.'),
+        (False, 0, 84, 0, 'Replacing the code location failed.'),
+        (False, 0, 85, 0, 'Validating the code location failed.'),
+        (False, 0, 86, 0, 'Updating the Dagster workspace failed.'),
+        (False, 0, 87, 0, 'Recreating the Dagster clients failed.'),
+        (False, 0, 88, 0, 'Promoting the release or image pins failed.'),
+        (True, 0, 89, 0, 'Setting up Chronos timers failed.'),
+        (False, 0, 90, 0, 'Restoring the previous code location configuration failed.'),
+        (False, 0, 91, 0, None),
+        (False, 0, 75, 0, None),
+        (False, 0, 126, 0, None),
+        (True, 0, 127, 0, None),
+        (False, 0, 255, 0, None),
+        (True, 0, 255, 0, None),
+        (True, 89, 0, 0, None),
+        (True, 0, 89, 89, None),
+        (True, 89, 82, 0, None),
+        (True, 0, 0, 0, ''),
+        (False, 0, 0, 0, ''),
+    ],
+)
+def test_ssh_release_output(
+    tmp_path, runtime, local_status, remote_status, extract_status, message
+):
+    temp = tmp_path / 'runner'
+    temp.mkdir()
+    commands = {
+        'tar': """#!/usr/bin/env bash
+if [[ $1 == -cf ]]; then
+  echo 'private-fixture tar stderr' >&2
+  exit "$LOCAL_STATUS"
+fi
+echo 'private-fixture extraction stderr' >&2
+if [[ $EXTRACT_STATUS == 0 ]]; then
+  mkdir deploy
+  printf 'exit %s\n' "$REMOTE_STATUS" > deploy/install.sh
+fi
+exit "$EXTRACT_STATUS"
+""",
+        'ssh': """#!/usr/bin/env bash
+echo 'private-fixture SSH stdout'
+echo 'private-fixture SSH stderr' >&2
+if [[ -n $RUNTIME_IMAGE && $REMOTE_STATUS != 255 ]]; then
+  bash -c "${!#}"
+else
+  exit "$REMOTE_STATUS"
+fi
+""",
+    }
+    for name, body in commands.items():
+        command = tmp_path / name
+        command.write_text(body)
+        command.chmod(0o755)
+    workflow = (ROOT / '.github/workflows/dagster.yaml').read_text()
+    script = workflow.split('- name: Deploy over private SSH', 1)[1].split(
+        'run: |\n', 1
+    )[1]
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            textwrap.dedent(script).replace('/opt/chronos', str(tmp_path / 'host')),
+        ],
+        env=dict(
+            os.environ,
+            PATH=f"{tmp_path}:{os.environ['PATH']}",
+            RUNNER_TEMP=str(temp),
+            RUNTIME_IMAGE=reference('chronos') if runtime else '',
+            GITHUB_SHA='a' * 64,
+            LOCATION=LOCATION,
+            LOCATION_IMAGE=IMAGE,
+            SSH_KEY='private-fixture key',
+            KNOWN_HOSTS='private-fixture host key',
+            LOCAL_STATUS=str(local_status),
+            REMOTE_STATUS=str(remote_status),
+            EXTRACT_STATUS=str(extract_status),
+        ),
+        text=True,
+        capture_output=True,
+    )
+    if message is None:
+        message = 'Deployment failed. Check the host privately before retrying.'
+    assert result.returncode == bool(message)
+    assert result.stdout == ''
+    assert result.stderr == (message + '\n' if message else '')
+    assert not list(temp.iterdir())
