@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -67,7 +68,7 @@ def test_dispatch(tmp_path, operation, location, image, valid):
             cwd=ROOT,
             env=dict(
                 env,
-                PATH=f"{tmp_path}:{env['PATH']}",
+                PATH=f'{tmp_path}:{env["PATH"]}',
                 MARKER=str(marker),
                 GITHUB_REPOSITORY='ethanfuerst/chronos',
                 GITHUB_REPOSITORY_OWNER='ethanfuerst',
@@ -88,7 +89,7 @@ def test_dispatch(tmp_path, operation, location, image, valid):
     gh = tmp_path / 'gh'
     gh.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$CALLS"\n')
     gh.chmod(0o755)
-    env.update(PATH=f"{tmp_path}:{env['PATH']}", CALLS=str(calls))
+    env.update(PATH=f'{tmp_path}:{env["PATH"]}', CALLS=str(calls))
     target = 'rollback' if operation == 'rollback' else 'deploy'
     result = subprocess.run(['make', target], cwd=ROOT, env=env, capture_output=True)
     assert (result.returncode == 0) == valid
@@ -124,6 +125,18 @@ def test_location_releases(tmp_path):
     (release / 'deploy/compose.sh').write_bytes(
         (ROOT / 'deploy/compose.sh').read_bytes()
     )
+    (release / 'dagster').mkdir()
+    for name in ('workspace.active', 'workspace.fiscal-pipeline', 'workspace.e4nf6'):
+        (release / 'dagster' / f'{name}.yaml').write_text(
+            'load_from:\n' if name == 'workspace.active' else ''
+        )
+    python = tmp_path / 'python3'
+    python.write_text(
+        '#!/bin/sh\n'
+        'case "$*" in *" --deployment .images."*) [ "$FAIL" != exec ] ;; '
+        '*) cat >/dev/null ;; esac\n'
+    )
+    python.chmod(0o755)
     script = tmp_path / 'location.sh'
     script.write_text(
         (ROOT / 'deploy/location.sh')
@@ -143,6 +156,7 @@ if [[ $1 == pull ]]; then
   echo "pull $2" >> "$CALLS"
   exit 0
 fi
+[[ $* != *" config --format json" ]] || exit 0
 pins=$5
 while [[ $1 != up && $1 != exec ]]; do shift; done
 echo "$1 $(sed -n 's/^FISCAL_PIPELINE_IMAGE=//p' "$pins")" >> "$CALLS"
@@ -156,7 +170,7 @@ fi
     calls = tmp_path / 'calls'
     env = dict(
         os.environ,
-        PATH=f"{tmp_path}:{os.environ['PATH']}",
+        PATH=f'{tmp_path}:{os.environ["PATH"]}',
         TEST_LOCK=str(tmp_path / 'lock'),
         TEST_RELEASE=str(release),
         CALLS=str(calls),
@@ -289,7 +303,7 @@ echo "ssh $(git rev-parse HEAD) ${!#}" >> "$CALLS"
         (checkout / 'dagster').mkdir()
         env = dict(
             os.environ,
-            PATH=f"{tmp_path}:{os.environ['PATH']}",
+            PATH=f'{tmp_path}:{os.environ["PATH"]}',
             CALLS=str(calls),
             ORIGIN=str(origin),
             CHANGES=str(changes),
@@ -434,6 +448,7 @@ def test_host_failure_stage(tmp_path, handler, failure, compensation_fails, stat
     (release / 'dagster').mkdir()
     (release / 'images.env').touch()
     (release / 'dagster/workspace.yaml').touch()
+    (release / 'dagster/workspace.active.yaml').touch()
     (tmp_path / 'backup.env').write_text('fixture')
     compose = (ROOT / 'deploy/compose.sh').read_text()
     (release / 'deploy/compose.sh').write_text(compose)
@@ -460,7 +475,7 @@ case ${0##*/}:$* in
     touch "$TEST_ROOT/restoring"
     stage=remove ;;
   docker:*' up '*) stage=replace ;;
-  docker:*' exec '*) stage=exec ;;
+  docker:*' exec '*|python3:*' --deployment .images.'*) stage=exec ;;
   cat:*workspace.fiscal-pipeline*) stage=workspace ;;
   mv:-Tf*) exit 0 ;;
   mv:*'.images.'*) stage=promote ;;
@@ -498,7 +513,7 @@ fi
         cwd=release,
         env=dict(
             os.environ,
-            PATH=f"{tmp_path}:{os.environ['PATH']}",
+            PATH=f'{tmp_path}:{os.environ["PATH"]}',
             TEST_ROOT=str(tmp_path),
             FAILURE=failure,
             COMPENSATION_FAILS=str(compensation_fails),
@@ -514,15 +529,33 @@ fi
     [
         (True, 0, 80, 0, 'Stopping Dagster clients failed.'),
         (True, 0, 81, 0, 'Starting PostgreSQL failed.'),
-        (True, 0, 82, 0, 'Dagster database migration failed.'),
+        (
+            True,
+            0,
+            82,
+            0,
+            'Dagster database migration or schema verification failed. Follow interrupted release recovery.',
+        ),
         (True, 0, 83, 0, 'Switching the runtime services failed.'),
         (False, 0, 84, 0, 'Replacing the code location failed.'),
-        (False, 0, 85, 0, 'Validating the code location failed.'),
+        (
+            False,
+            0,
+            85,
+            0,
+            'Release validation failed. Follow interrupted release recovery.',
+        ),
         (False, 0, 86, 0, 'Updating the Dagster workspace failed.'),
         (False, 0, 87, 0, 'Recreating the Dagster clients failed.'),
         (False, 0, 88, 0, 'Promoting the release or image pins failed.'),
         (True, 0, 89, 0, 'Setting up Chronos timers failed.'),
-        (False, 0, 90, 0, 'Restoring the previous code location configuration failed.'),
+        (
+            False,
+            0,
+            90,
+            0,
+            'Release containment or compensation failed. Follow interrupted release recovery.',
+        ),
         (False, 0, 91, 0, None),
         (False, 0, 75, 0, None),
         (False, 0, 126, 0, None),
@@ -580,7 +613,7 @@ fi
         ],
         env=dict(
             os.environ,
-            PATH=f"{tmp_path}:{os.environ['PATH']}",
+            PATH=f'{tmp_path}:{os.environ["PATH"]}',
             RUNNER_TEMP=str(temp),
             RUNTIME_IMAGE=reference('chronos') if runtime else '',
             GITHUB_SHA='a' * 64,
@@ -601,3 +634,125 @@ fi
     assert result.stdout == ''
     assert result.stderr == (message + '\n' if message else '')
     assert not list(temp.iterdir())
+
+
+@pytest.mark.parametrize('drift', [None, 'image', 'source', 'content', 'stopped'])
+def test_release_inventory_matches_live_clients(tmp_path, monkeypatch, drift):
+    import importlib.util
+    import json
+
+    spec = importlib.util.spec_from_file_location(
+        'check_release', ROOT / 'deploy/check_release.py'
+    )
+    inventory = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(inventory)
+    workspace = tmp_path / 'workspace.active.yaml'
+    workspace.write_bytes(b'expected workspace')
+    container = {
+        'Id': 'web-id',
+        'Config': {'Labels': {'com.docker.compose.service': 'webserver'}},
+        'Image': 'old-id' if drift == 'image' else 'new-id',
+        'State': {'Status': 'exited' if drift == 'stopped' else 'running'},
+        'Mounts': [
+            {
+                'Destination': inventory.WORKSPACE,
+                'Type': 'bind',
+                'RW': False,
+                'Source': 'old-release' if drift == 'source' else str(workspace),
+            }
+        ],
+    }
+    replies = {
+        'ps': b'web-id',
+        'inspect': json.dumps([container]).encode(),
+        'image': b'new-id\n',
+        'exec': b'old inode' if drift == 'content' else workspace.read_bytes(),
+    }
+    monkeypatch.setattr(inventory, 'docker', lambda operation, *_: replies[operation])
+    config = {'name': 'fixture', 'services': {'webserver': {'image': 'fixture@digest'}}}
+    assert inventory.check(config, str(workspace)) is (drift is None)
+
+
+def test_runtime_retry_checks_schema_and_repairs_timers(tmp_path):
+    candidate = tmp_path / 'candidate'
+    active = tmp_path / 'active'
+    for release in (candidate, active):
+        (release / 'deploy').mkdir(parents=True)
+        (release / 'dagster').mkdir()
+        (release / 'deploy/compose.sh').write_text(
+            """compose_for_images() { compose=(docker); }
+write_workspace() { printf 'load_from: []\n'; }
+check_release() {
+  printf 'check %s %s\n' "${PWD##*/}" "$*" >> "$TRACE"
+  [[ $* == *--retry || ! -e "$STATE/partial" ]]
+}
+"""
+        )
+    (active / 'images.env').write_text(f'DAGSTER_IMAGE={reference("chronos", "b")}\n')
+    (active / 'revision').write_text('b' * 64 + '\n')
+    (tmp_path / 'current').symlink_to(active)
+    (tmp_path / 'backup.env').write_text('fixture')
+    script = (
+        (ROOT / 'deploy/install.sh')
+        .read_text()
+        .replace('/run/chronos.lock', '"$STATE/lock"')
+        .replace('/opt/chronos/current', '"$STATE/current"')
+        .replace('/etc/chronos/backup.env', '"$STATE/backup.env"')
+        .replace(
+            'mv -Tf current',
+            """"$PYTHON" -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' current""",
+        )
+    )
+    stub = tmp_path / 'stub'
+    stub.write_text(
+        """#!/usr/bin/env bash
+set -eu
+printf '%s %s\n' "${0##*/}" "$*" >> "$TRACE"
+case ${0##*/}:$* in
+  docker:*' --remove-orphans '*)
+    if [[ $FAIL == switch ]]; then
+      touch "$STATE/partial"
+      exit 1
+    fi
+    rm -f "$STATE/partial" ;;
+  docker:*' python -') cat >/dev/null ;;
+  systemctl:is-active*chronos-backup.timer) [[ $FAIL != timer ]] ;;
+esac
+"""
+    )
+    stub.chmod(0o755)
+    for name in ('age', 'python3', 'flock', 'docker', 'install', 'systemctl'):
+        (tmp_path / name).symlink_to(stub)
+    trace = tmp_path / 'trace'
+    env = dict(
+        os.environ,
+        PATH=f'{tmp_path}:{os.environ["PATH"]}',
+        STATE=str(tmp_path),
+        TRACE=str(trace),
+        PYTHON=sys.executable,
+    )
+
+    def run(release, failure):
+        result = subprocess.run(
+            ['bash', '-c', script, 'install', 'a' * 64, reference('chronos')],
+            cwd=release,
+            env=dict(env, FAIL=failure),
+            capture_output=True,
+        )
+        return result.returncode
+
+    assert run(candidate, 'switch') == 83
+    assert (tmp_path / 'current').resolve() == active
+    assert trace.read_text().splitlines()[-1] == 'docker stop daemon webserver'
+    trace.write_text('')
+    assert run(candidate, 'timer') == 89
+    assert (tmp_path / 'current').resolve() == candidate
+    retry = trace.read_text()
+    assert retry.index('webserver python -') < retry.index(
+        'webserver dagster instance migrate'
+    )
+    trace.write_text('')
+    assert run(active, '') == 0
+    repair = trace.read_text()
+    assert 'instance migrate' not in repair
+    assert 'is-active --quiet chronos-probe.timer' in repair

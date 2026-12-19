@@ -34,3 +34,11 @@ write_workspace() {
     cat dagster/workspace.yaml
   fi
 }
+
+check_release() {
+  local images=$1 workspace
+  shift
+  workspace=$(realpath dagster/workspace.active.yaml) || return 1
+  write_workspace "$images" | cmp -s - "$workspace" || return 1
+  "${compose[@]}" config --format json | python3 deploy/check_release.py "$workspace" "$@"
+}

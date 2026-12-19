@@ -39,9 +39,9 @@ def checks(monkeypatch):
         probe,
         'docker',
         Mock(
-            side_effect=lambda operation, *_: 'healthy'
-            if operation == 'inspect'
-            else '1'
+            side_effect=lambda operation, *_: (
+                'healthy' if operation == 'inspect' else '1'
+            )
         ),
     )
     monkeypatch.setattr(probe, 'heartbeat', ping)
@@ -112,3 +112,46 @@ def test_heartbeat_requires_provider_acceptance(monkeypatch, tmp_path, body):
         with pytest.raises(OSError):
             probe.heartbeat()
     connection.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize('locations', [[], ['e4nf6']])
+def test_deployment_accepts_candidate_without_daemon_heartbeats(
+    checks, tmp_path, locations
+):
+    pins = tmp_path / 'images.env'
+    pins.write_text(''.join(f'{name.upper()}_IMAGE=fixture\n' for name in locations))
+    probe.docker.side_effect = None
+    probe.docker.return_value = '["production"]'
+    probe.request.return_value = {
+        'data': {
+            'workspaceOrError': {
+                'locationEntries': [
+                    entry for entry in checks[1] if entry['name'] in locations
+                ]
+            }
+        }
+    }
+    probe.deployment_workspace(pins)
+    checks[2].assert_not_called()
+
+
+def test_deployment_rejects_stale_loaded_repositories(checks, monkeypatch, tmp_path):
+    _, entries, _ = checks
+    pins = tmp_path / 'images.env'
+    pins.write_text('E4NF6_IMAGE=fixture\n')
+    entries[:] = [entry for entry in entries if entry['name'] == 'e4nf6']
+    old_workspace = probe.request.return_value
+    probe.request.side_effect = [
+        {
+            'data': {
+                'reloadRepositoryLocation': {'__typename': 'WorkspaceLocationEntry'}
+            }
+        },
+        old_workspace,
+    ]
+    probe.docker.side_effect = None
+    probe.docker.return_value = '["fresh"]'
+    clock = iter([0, 45])
+    monkeypatch.setattr(probe.time, 'monotonic', lambda: next(clock))
+    with pytest.raises(probe.ProbeFailure, match='did not converge'):
+        probe.deployment_workspace(pins, 'e4nf6')
