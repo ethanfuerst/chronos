@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'exit 1' ERR
 umask 077
 
-location=$1
-image=$2
+location=${1-}
+image=${2-}
 rollback=false
 [[ $image != rollback ]] || rollback=true
 case "$location" in
@@ -47,8 +48,9 @@ fi
 
 docker pull "$image"
 compose_for_images "$candidate"
-if "${compose[@]}" up -d --no-deps --wait --wait-timeout 180 "$location" &&
-  "${compose[@]}" exec -T daemon python - "$location" "$image" <<'PY'
+replace_location() {
+  "${compose[@]}" up -d --no-deps --wait --wait-timeout 180 "$location" || return 84
+  "${compose[@]}" exec -T daemon python - "$location" "$image" <<'PY' || return 85
 import json
 import sys
 from dagster._grpc.client import DagsterGrpcClient
@@ -60,27 +62,25 @@ deserialize_value(client.list_repositories(), ListRepositoriesResponse)
 if json.loads(client.get_current_image())['current_image'] != sys.argv[2]:
     sys.exit('Unexpected code location image')
 PY
-then
-  if [[ -n $current ]]; then
-    mv "$candidate" images.env
-    exit 0
+  if [[ -z $current ]]; then
+    write_workspace "$candidate" > dagster/.workspace.next || return 86
+    mv dagster/.workspace.next dagster/workspace.active.yaml || return 86
+    "${compose[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 180 webserver daemon || return 87
   fi
-  write_workspace "$candidate" > dagster/.workspace.next
-  mv dagster/.workspace.next dagster/workspace.active.yaml
-  if "${compose[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 180 webserver daemon; then
-    mv "$candidate" images.env
-    exit 0
-  fi
-fi
+  mv "$candidate" images.env || return 88
+}
+
+replace_location && exit 0
+status=$?
 
 if [[ -z $current ]]; then
-  "${compose[@]}" rm -sf "$location"
-  write_workspace images.env > dagster/.workspace.next
-  mv dagster/.workspace.next dagster/workspace.active.yaml
-  compose_for_images images.env
-  "${compose[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 180 webserver daemon
+  "${compose[@]}" rm -sf "$location" || exit 90
+  write_workspace images.env > dagster/.workspace.next || exit 90
+  mv dagster/.workspace.next dagster/workspace.active.yaml || exit 90
+  compose_for_images images.env || exit 90
+  "${compose[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 180 webserver daemon || exit 90
 else
-  compose_for_images images.env
-  "${compose[@]}" up -d --no-deps --wait --wait-timeout 180 "$location"
+  compose_for_images images.env || exit 90
+  "${compose[@]}" up -d --no-deps --wait --wait-timeout 180 "$location" || exit 90
 fi
-exit 1
+exit "$status"
