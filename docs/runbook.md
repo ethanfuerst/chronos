@@ -41,6 +41,80 @@ Save the UUID-based Healthchecks.io ping URL in root-owned `/etc/chronos/heartbe
 - **Missed schedules and failed runs:** Before retrying a failed or timed-out run, inspect Modal call history and any application writer lock (`state/account_id=<id>/writer.json` for `e4nf6`, `run_manifests/rt_snapshots/writer.lock` for RT, or the Modal orchestration state Dict). Re-execute from failure to reuse persisted step metadata and avoid duplicate remote calls.
 - **Stale or failed output checks:** Read the check's `issues` JSON metadata in Dagster. Spaces/S3, Google Sheets, and Supabase are authoritative over Dagster event logs. For stale canonical box-office input, re-run `box_office_tracking_canonical_scrape`, verify `canonical_inputs` passes, then re-run `box_office_tracking_publication` (the existing publication gate protects last-good data in the meantime).
 
+### Canceling an active run
+
+On the Chronos host, copy the full run ID from Dagster and confirm the job and code location. Use the daemon for cancellation. The authenticated webserver has no Docker socket. If someone already tried the UI, read the latest run events and refresh the run and worker state before deciding what to do. Leave “Force termination immediately” unchecked if the UI dialog is open.
+
+Run the following in Bash. Start with `inspect` and follow the instructions for the reported state below. For a cancellation request, set `action=cancel`, fill in `expected_job`, `expected_location` and `expected_status` from the verified run, and set `expected_worker` to its full container ID for `STARTED` or leave it empty for `QUEUED`. Rerun the block with those values.
+
+```bash
+cd /opt/chronos/current
+source deploy/compose.sh
+compose_for_images images.env
+
+run_id='<full-run-id>'
+action=inspect
+expected_job=''
+expected_location=''
+expected_status=''
+expected_worker=''
+
+"${compose[@]}" exec -T daemon python - "$run_id" "$action" "$expected_job" "$expected_location" "$expected_status" "$expected_worker" <<'PY'
+import sys
+from contextlib import closing
+
+import docker
+from dagster import DagsterInstance
+
+run_id, action, job, location, status, worker_id = sys.argv[1:]
+
+
+def identity(run):
+    origin = run.remote_job_origin
+    location = origin.repository_origin.code_location_origin.location_name if origin else None
+    return run.job_name, location, run.status.name, run.tags.get("docker/container_id", "")
+
+
+with DagsterInstance.get() as instance:
+    run = instance.get_run_by_id(run_id)
+    if run is None:
+        raise SystemExit("Run ID not found. Hold replay.")
+    observed = identity(run)
+    print(f"{run_id}: job, location, status, worker = {observed}", flush=True)
+    if action == "inspect":
+        sys.exit(0)
+    if run.is_finished or run.status.name == "CANCELING":
+        sys.exit("No cancellation sent. Reconcile the existing run and worker state.")
+    if action != "cancel" or status not in {"QUEUED", "STARTED"} or observed != (job, location, status, worker_id):
+        sys.exit("Invalid request or changed run identity. Inspect again and hold replay.")
+
+    with closing(docker.from_env()) as client:
+        workers = client.containers.list(all=True, filters={"label": f"dagster/run_id={run_id}"})
+        if status == "QUEUED":
+            if worker_id or workers:
+                sys.exit("Queued run has worker evidence. Hold replay.")
+        else:
+            if len(workers) != 1 or workers[0].id != worker_id:
+                sys.exit("Worker missing or ambiguous. Hold replay.")
+            worker = client.containers.get(worker_id)
+            if worker.labels.get("dagster/job_name") != job or worker.status != "running":
+                sys.exit("Worker identity or state changed. Hold replay.")
+
+    fresh = instance.get_run_by_id(run_id)
+    if fresh is None or identity(fresh) != observed:
+        sys.exit("Run changed before cancellation. Inspect again and hold replay.")
+    if not instance.run_coordinator.cancel_run(run_id):
+        sys.exit("Cancellation request failed. Inspect again and hold replay.")
+    print("Cancellation requested. Verify Dagster and Docker before replay.")
+PY
+```
+
+- **QUEUED:** Prefer canceling while the location's active run still holds its slot. The daemon can dequeue concurrently. Verify the target becomes `CANCELED` and disappears from the queue. Check run events and Docker for worker activity, including after capacity returns. If the run enters `STARTING` or acquires a worker, stop and reconcile before sending another request.
+- **STARTED:** Before requesting cancellation, compare the recorded worker ID with `docker ps -a --no-trunc --filter "label=dagster/run_id=$run_id" --format '{{.ID}} {{.Status}}'` and inspect the exact ID with `docker inspect --type container --format '{{.Id}} {{.State.Status}} {{index .Config.Labels "dagster/run_id"}} {{index .Config.Labels "dagster/job_name"}}' "$expected_worker"`. Stop on any mismatch. After requesting cancellation, confirm that exact worker exited with `docker wait "$expected_worker"` or its Docker `die` event, then verify final Dagster status `CANCELED`. If waiting does not return by the cancellation deadline, interrupt the wait and reconcile.
+- **CANCELING or terminal:** Refresh the events and inspect the exact worker without submitting another request. Dagster can mark a run `CANCELED` after the 300-second timeout and a monitor poll (every 30 seconds) while the worker is still running. If Docker is inaccessible, restore inspection access and check the recorded ID, run and job labels, and worker exit evidence. If the worker is missing, look for a matching Docker exit event and reconcile with Dagster's events. Keep retries on hold for surviving workers, missing evidence, conflicting state or errors. Never stop a container by name alone or force the Dagster state.
+
+Before replay, separately verify any Modal calls have finished or been canceled, confirm writer locks are released, and reconcile partial outputs against the authoritative stores using the repair guidance above. Leave locks in place if ownership is uncertain. A `CANCELED` record alone never authorizes replay.
+
 ### Changing queue capacity
 
 1. Deploy the location-scoped e4Nf6 repair and fiscal validation sensors first. Confirm Box Office publication rejects stale canonical receipts. Check `free -m`, `docker stats --no-stream` and `make status` before proceeding.
