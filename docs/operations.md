@@ -1,20 +1,26 @@
 # Dagster operations
 
-## Architecture and access
-
-Chronos runs Dagster OSS and PostgreSQL in Docker Compose on a DigitalOcean Droplet. Dagster coordinates workloads that execute on Modal. PostgreSQL stores orchestration history, while Spaces is authoritative for stored application data. A materialization or run record can outlive an object and an object can exist without a successful Dagster event. Check Spaces before retrying a run that may already have written its output.
+## Operator access
 
 Authenticated browser access uses Cloudflare Tunnel and Cloudflare Access at `https://<chronos-hostname>` so operators can sign in without a VPN client. When root-only `/etc/chronos/tunnel.env` (mode `0600`, containing `CLOUDFLARE_TUNNEL_TOKEN`) is present on the host, `deploy/compose.sh` enables `dagster/compose.tunnel.yaml`, running a digest-pinned `cloudflared` container on a dedicated `tunnel` Docker network shared only with `webserver`. The tunnel routes `https://<chronos-hostname>` to `http://webserver:3000`; PostgreSQL, code location gRPC services, and host ports stay unreachable from the tunnel and the DigitalOcean firewall remains closed to all inbound traffic. Tailscale remains active for SSH, deployments, and fallback UI access (`tailscale serve status` or an SSH tunnel to `127.0.0.1:3000`), with Funnel disabled.
 
-Manage approved user identities, OAuth identity provider settings (GitHub or Google OAuth with passkey/2FA and Email OTP disabled), and session duration (24 hours) in Cloudflare Zero Trust Access, covering the entire hostname (`/*`, including `/graphql` and WebSockets). Keep the Cloudflare account protected with passkey/2FA and store a backup copy of `CLOUDFLARE_TUNNEL_TOKEN` in 1Password. To roll back gateway access without affecting orchestration or Tailscale, remove or empty `/etc/chronos/tunnel.env` and run `make deploy` (which removes `cloudflared` via `--remove-orphans`), or disable the public hostname route in Cloudflare Zero Trust.
+Manage approved user identities, OAuth identity provider settings (GitHub or Google OAuth with passkey/2FA and Email OTP disabled), and session duration (24 hours) in Cloudflare Zero Trust Access, covering the entire hostname (`/*`, including `/graphql` and WebSockets). Keep the Cloudflare account protected with passkey/2FA and store a backup copy of `CLOUDFLARE_TUNNEL_TOKEN` in 1Password.
 
-The budget estimate is $14.40/month for the Droplet and weekly host backups, excluding incremental Spaces and Modal usage; Cloudflare DNS, Tunnel, and Zero Trust Access run on Free tiers ($0/month). See the [infrastructure inventory](provisioning.md) for resource details.
+### Gateway rollback
+
+Disable the public hostname route in Cloudflare Zero Trust for immediate fallback to private access. **Destructive configuration change:** To remove the local connector, preserve the token securely, then remove or empty `/etc/chronos/tunnel.env` and run `make deploy`. Compose removes the orphaned `cloudflared` container. Verify Tailscale or SSH-tunneled access first.
 
 ## Independent releases
 
 Run the [Dagster workflow](../.github/workflows/dagster.yaml) on `main`. A runtime release reconciles the whole stack and preserves the current and previous application image digests. For an application release, provide the registered location and a full `ghcr.io/<owner>/<approved-package>@sha256:<digest>` reference. Choose `rollback` with the location to restore its previous healthy digest when available.
 
 All host changes pass the Terraform gate and share the production queue and host lock. The host records the configuration commit in `/opt/chronos/current/revision` and image references in `images.env`.
+
+### Retry a release
+
+First compare GitHub Actions results with the deployed revision, workspace and image pins in [interrupted-release recovery](#recover-an-interrupted-release). A queued location **deploy** revalidates its original digest against current Chronos main and the Terraform gate before SSH. It refreshes once if main moves again and stops on further drift. Runtime and rollback requests reject stale revisions. See [PR #26](https://github.com/ethanfuerst/chronos/pull/26).
+
+If the desired location digest is already recorded and live, verify its matching Modal revision. Otherwise correct the reported failure and dispatch an explicit deploy with the intended digest after reconciling outstanding work. A rollback consumes its previous pin on success. Follow the rollback procedure below for an uncertain result.
 
 ## Add a Modal app to Dagster
 
@@ -46,7 +52,7 @@ A **Modal app** groups the deployed functions that perform the work. A **Dagster
 4. If the dispatch or deployment response is lost, never rerun rollback. Run `gh run list --workflow dagster.yaml --branch main` and `gh run view <run-id>` to inspect queued, running and completed releases. Wait for relevant queued or running deployments to settle. Compare both pins against the snapshot. On the host, check the selected container’s image with `docker inspect --format '{{.Config.Image}}' chronos-<location>-1` and check the gRPC image from the daemon with `docker exec chronos-daemon-1 python -c 'import sys; from dagster._grpc.client import DagsterGrpcClient; print(DagsterGrpcClient(host=sys.argv[1], port=4000).get_current_image())' <location>`. If the intended digest is already live and recorded, no further Chronos dispatch is needed. An intervening release can repopulate the previous entry. Reconcile newer releases and resolve disagreements among workflow results, live images and pins before authorizing any retry. Send an explicit `operation=deploy` with the location and the reviewed full digest for an authorized retry.
 5. Restore the matching Modal revision through the application deployment workflow. Verify the Dagster and Modal pair with a safe materialization and its corresponding Modal call before resuming schedules.
 
-To retire a location, disable its publisher and schedules and drain queued runs, active runs and remote calls. Remove it from `deploy/probe.py`’s `LOCATIONS` before retiring the service. Coordinate the changes closely because the probe checks exact membership and can alert on an extra or missing location during the transition. Under the host deployment lock, remove both current and previous image entries and reconcile Compose and the workspace, including recreating the webserver and daemon. Verify the remaining services and production probe, then remove the shell registration, overlays and runner and host package mappings. Revoke the retired runtime credential and remove its Modal configuration and monitoring directory after verification.
+**Destructive retirement:** To retire a location, disable its publisher and schedules and drain queued runs, active runs and remote calls. Remove it from `deploy/probe.py`’s `LOCATIONS` before retiring the service. Coordinate the changes closely because the probe checks exact membership and can alert on an extra or missing location during the transition. Under the host deployment lock, remove both current and previous image entries and reconcile Compose and the workspace, including recreating the webserver and daemon. Verify the remaining services and production probe, then remove the shell registration, overlays and runner and host package mappings. Revoke the retired runtime credential and remove its Modal configuration and monitoring directory after verification.
 
 ## Maintenance
 
@@ -63,7 +69,7 @@ Run the [Make targets](../Makefile) from the repository root. Set `CHRONOS_HOST`
 | `make backup` | Run the encrypted database backup |
 | `make rollback LOCATION='<registered-location>'` | Restore the selected location's previous digest |
 
-During an idle window, use `docker system df -v` to inspect usage. Confirm there are no in-flight runs or deployments and coordinate with the deployment lock before cleanup. Review exited containers carrying the `dagster/run_id` label and remove only containers for verified terminal runs using `docker container rm <id>`. Check the current and previous digests in `images.env` and keep those images, the current runtime and PostgreSQL. Remove only inspected, unused image references with `docker image rm <reference>`. For aged build cache, use `docker builder prune --filter until=336h` during an idle build window. Retain volumes.
+**Destructive cleanup:** During an idle window, use `docker system df -v` to inspect usage. Confirm there are no in-flight runs or deployments and coordinate with the deployment lock before cleanup. Review exited containers carrying the `dagster/run_id` label and remove only containers for verified terminal runs using `docker container rm <id>`. Check the current and previous digests in `images.env` and keep those images, the current runtime and PostgreSQL. Remove only inspected, unused image references with `docker image rm <reference>`. For aged build cache, use `docker builder prune --filter until=336h` during an idle build window. Retain volumes.
 
 ## Recover an interrupted release
 
@@ -88,7 +94,7 @@ Reconcile in-flight Dagster runs and outstanding Modal or Spaces writes before r
 
 Before a Dagster schema upgrade, run `sudo systemctl start chronos-backup.service` on the host and verify the new private object. The daily timer runs at 03:00 UTC. Inspect failures privately with `sudo journalctl -u chronos-backup.service`. The backup streams a custom PostgreSQL dump through age and uploads ciphertext to `dagster/` in a separate bucket with a 30-day expiration rule. Keep the recovery identity off the host. The root-only `/etc/chronos/backup.env` contains only `SPACES_REGION`, `BACKUP_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and the public `AGE_RECIPIENT`. Use a key restricted to objects in the backup bucket.
 
-Run the drill from the repository root on a trusted workstation with an isolated local Docker engine, Docker Compose, Bash, jq, OpenSSL and age. Select the intended local Docker context and record its name and engine ID with `docker context show` and `docker info --format '{{.ID}}'`. Use a dedicated engine you can keep free of concurrent changes during the drill. Keep the archive and off-host recovery identity in separate readable files.
+**Destructive operation:** Restore writes database state. The drill below is for disposable local PostgreSQL only. Cleanup deletes its verified container, network and volume. Run the drill from the repository root on a trusted workstation with an isolated local Docker engine, Docker Compose, Bash, jq, OpenSSL and age. Select the intended local Docker context and record its name and engine ID with `docker context show` and `docker info --format '{{.ID}}'`. Use a dedicated engine you can keep free of concurrent changes during the drill. Keep the archive and off-host recovery identity in separate readable files.
 
 Save this block as `~/chronos-restore-drill.sh`. It starts only PostgreSQL and saves a local cleanup receipt before reading the archive.
 
@@ -254,4 +260,4 @@ bash ~/chronos-restore-drill.sh cleanup '<context>' '<engine-id>' '<restore-proj
 
 ### Host backup and rollback
 
-Keep schedules disabled until outstanding writes have been reconciled with Spaces. An incompatible schema requires a matching pre-upgrade database and runtime. Image rollback alone leaves the migrated database intact. Compute logs live in the Docker volume outside PostgreSQL. Recover them separately from a weekly Droplet backup if needed. Restore the host backup into an isolated Droplet and copy the compute-log data back during a maintenance window.
+Keep schedules disabled until outstanding writes have been reconciled with the application stores. Production database replacement and full host recovery remain unverified. The dated isolated restore evidence is in the [runbook](runbook.md#tested-scenarios-and-limitations). An incompatible schema requires a matching pre-upgrade database and runtime. Image rollback alone leaves the migrated database intact. Compute logs live in the Docker volume outside PostgreSQL. Recover them separately from a weekly Droplet backup if needed. Restore the host backup into an isolated Droplet and copy the compute-log data back during a maintenance window.
