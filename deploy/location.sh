@@ -8,13 +8,9 @@ image=${2-}
 rollback=false
 [[ $image != rollback ]] || rollback=true
 case "$location" in
-  fiscal-pipeline) key=FISCAL_PIPELINE_IMAGE; package='ethanfuerst/fiscal-pipeline-dagster-private' ;;
-  e4nf6) key=E4NF6_IMAGE; package='ethanfuerst/e4nf6-dagster' ;;
-  box-office-tracking)
-    key=BOX_OFFICE_TRACKING_IMAGE
-    package='ethanfuerst/box-office-tracking-dagster'
-    test -s "${CHRONOS_MODAL_CONFIG_DIR:-/etc/chronos}/box-office-tracking-modal.toml"
-    ;;
+  fiscal-pipeline) package='ethanfuerst/fiscal-pipeline-dagster-private' ;;
+  e4nf6) package='ethanfuerst/e4nf6-dagster' ;;
+  box-office-tracking) package='ethanfuerst/box-office-tracking-dagster' ;;
   *) exit 1 ;;
 esac
 
@@ -23,6 +19,7 @@ flock -w 600 9
 cd /opt/chronos/current
 # shellcheck source=deploy/compose.sh
 source deploy/compose.sh
+key=$(location_image_key "$location")
 current=$(sed -n "s/^${key}=//p" images.env)
 pattern="^ghcr\.io/$package@sha256:[a-f0-9]{64}$"
 if $rollback; then
@@ -33,6 +30,8 @@ fi
 if [[ -n $current ]]; then
   [[ $current =~ $pattern && ${image%@*} == "${current%@*}" ]] || exit 1
 fi
+
+check_modal_config "$location" || exit 1
 
 candidate=$(mktemp .images.XXXXXXXX)
 trap 'rm -f -- "$candidate" dagster/.workspace.next' EXIT

@@ -1,35 +1,50 @@
 #!/usr/bin/env bash
+locations=(fiscal-pipeline e4nf6 box-office-tracking)
+
+location_image_key() {
+  printf '%s_IMAGE' "$(printf '%s' "$1" | tr 'a-z-' 'A-Z_')"
+}
+
+select_locations() {
+  local images=$1 location key status
+  enabled_locations=()
+  for location in "${locations[@]}"; do
+    key=$(location_image_key "$location")
+    if grep -q "^$key=" "$images"; then
+      enabled_locations+=("$location")
+    else
+      status=$?
+      [[ $status == 1 ]] || return "$status"
+    fi
+  done
+}
+
+check_modal_config() {
+  local config="/etc/chronos/$1-modal.toml"
+  [[ -f $config && -s $config ]]
+}
+
 compose_for_images() {
-  local images=$1
+  local images=$1 location
+  select_locations "$images" || return
   compose=(docker compose --env-file /etc/chronos/runtime.env
     --env-file "$images" -f dagster/compose.yaml -f dagster/compose.workspace.yaml)
-  if grep -q '^FISCAL_PIPELINE_IMAGE=' "$images"; then
-    compose+=(-f dagster/compose.fiscal-pipeline.yaml)
-  fi
-  if grep -q '^E4NF6_IMAGE=' "$images"; then
-    compose+=(-f dagster/compose.e4nf6.yaml)
-  fi
-  if grep -q '^BOX_OFFICE_TRACKING_IMAGE=' "$images"; then
-    compose+=(-f dagster/compose.box-office-tracking.yaml)
-  fi
+  for location in "${enabled_locations[@]+"${enabled_locations[@]}"}"; do
+    compose+=(-f "dagster/compose.$location.yaml")
+  done
   if [[ -s /etc/chronos/tunnel.env ]]; then
     compose+=(--env-file /etc/chronos/tunnel.env -f dagster/compose.tunnel.yaml)
   fi
 }
 
 write_workspace() {
-  local images=$1
-  if grep -Eq '^(FISCAL_PIPELINE|E4NF6|BOX_OFFICE_TRACKING)_IMAGE=' "$images"; then
+  local images=$1 location
+  select_locations "$images" || return
+  if [[ -n ${enabled_locations[0]-} ]]; then
     echo 'load_from:' || return 1
-    if grep -q '^FISCAL_PIPELINE_IMAGE=' "$images"; then
-      cat dagster/workspace.fiscal-pipeline.yaml || return 1
-    fi
-    if grep -q '^E4NF6_IMAGE=' "$images"; then
-      cat dagster/workspace.e4nf6.yaml || return 1
-    fi
-    if grep -q '^BOX_OFFICE_TRACKING_IMAGE=' "$images"; then
-      cat dagster/workspace.box-office-tracking.yaml || return 1
-    fi
+    for location in "${enabled_locations[@]}"; do
+      cat "dagster/workspace.$location.yaml" || return 1
+    done
   else
     cat dagster/workspace.yaml
   fi

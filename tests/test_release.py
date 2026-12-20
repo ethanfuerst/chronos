@@ -1,3 +1,6 @@
+import ast
+import itertools
+import json
 import os
 import subprocess
 import sys
@@ -119,12 +122,102 @@ def test_dispatch(tmp_path, operation, location, image, valid):
         assert not calls.exists()
 
 
+def fixture_compose(root):
+    return (ROOT / 'deploy/compose.sh').read_text().replace('/etc/chronos/', f'{root}/')
+
+
+@pytest.mark.parametrize(
+    'enabled',
+    [
+        subset
+        for count in range(4)
+        for subset in itertools.combinations(PACKAGES, count)
+    ],
+)
+@pytest.mark.parametrize('tunnel', [False, True])
+def test_release_selection(tmp_path, enabled, tunnel):
+    (tmp_path / 'runtime.env').write_text('POSTGRES_PASSWORD=fixture\n')
+    if tunnel:
+        (tmp_path / 'tunnel.env').write_text('CLOUDFLARE_TUNNEL_TOKEN=fixture\n')
+    pins = tmp_path / 'images.env'
+    pins.write_text(
+        f'DAGSTER_IMAGE={reference("chronos")}\n'
+        + ''.join(
+            f'{name.upper().replace("-", "_")}_IMAGE={reference(package)}\n'
+            for name, package in reversed(enabled)
+        )
+        + ''.join(
+            f'PREVIOUS_{name.upper().replace("-", "_")}_IMAGE={reference(package, "b")}\n'
+            for name, package in reversed(PACKAGES)
+        )
+    )
+    result = subprocess.run(
+        [
+            'bash',
+            '-eu',
+            '-c',
+            fixture_compose(tmp_path)
+            + """
+compose_for_images "$1"
+write_workspace "$1" > "$2"
+"${compose[@]}" config --format json
+""",
+            'compose',
+            pins,
+            tmp_path / 'workspace.yaml',
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        check=True,
+    )
+    services = json.loads(result.stdout)['services']
+    names = [name for name, _ in enabled]
+    expected = {'postgres', 'webserver', 'daemon', *names}
+    if tunnel:
+        expected.add('cloudflared')
+    assert services.keys() == expected
+    workspace = (tmp_path / 'workspace.yaml').read_text().splitlines()
+    if names:
+        assert workspace[0] == 'load_from:'
+        assert [
+            line.split()[-1] for line in workspace if 'location_name:' in line
+        ] == names
+    else:
+        assert workspace == ['load_from: []']
+    for name, package in enabled:
+        service = services[name]
+        assert service['image'] == reference(package)
+        assert service['environment']['DAGSTER_CURRENT_IMAGE'] == reference(package)
+        context = json.loads(service['environment']['DAGSTER_CONTAINER_CONTEXT'])[
+            'docker'
+        ]
+        destination = f'/run/secrets/{name}-modal.toml'
+        assert f'MODAL_CONFIG_PATH={destination}' in context['env_vars']
+        assert set(context['container_kwargs']['volumes']) == {
+            'chronos_compute_logs:/var/log/dagster',
+            f'/etc/chronos/{name}-modal.toml:{destination}:ro',
+        }
+        assert any(
+            mount['type'] == 'bind'
+            and mount['source'] == f'/etc/chronos/monitoring/{name}'
+            and mount['target'] == '/run/chronos/monitoring'
+            and mount['read_only']
+            for mount in service['volumes']
+        )
+    if len(names) == len(PACKAGES):
+        probe = ast.parse((ROOT / 'deploy/probe.py').read_text())
+        locations = next(
+            node.value
+            for node in probe.body
+            if isinstance(node, ast.Assign) and node.targets[0].id == 'LOCATIONS'
+        )
+        assert set(names) == ast.literal_eval(locations)
+
+
 def test_location_releases(tmp_path):
     release = tmp_path / 'release'
     (release / 'deploy').mkdir(parents=True)
-    (release / 'deploy/compose.sh').write_bytes(
-        (ROOT / 'deploy/compose.sh').read_bytes()
-    )
+    (release / 'deploy/compose.sh').write_text(fixture_compose(tmp_path))
     (release / 'dagster').mkdir()
     for name in ('workspace.active', 'workspace.fiscal-pipeline', 'workspace.e4nf6'):
         (release / 'dagster' / f'{name}.yaml').write_text(
@@ -196,6 +289,36 @@ fi
         elif failure:
             assert calls.read_text().splitlines()[-1] == f'up {current}'
 
+    modal = tmp_path / f'{LOCATION}-modal.toml'
+    decoy = tmp_path / 'decoy'
+    decoy.mkdir()
+    box_office, box_package = PACKAGES[2]
+    (decoy / f'{box_office}-modal.toml').write_text('fixture')
+    env['CHRONOS_MODAL_CONFIG_DIR'] = str(decoy)
+    pins.write_text(expected(a, b))
+    calls.write_text('')
+    workspace = release / 'dagster/workspace.active.yaml'
+    before = workspace.read_bytes()
+    for name, image in ((box_office, reference(box_package)), ('unknown', a)):
+        result = subprocess.run(
+            ['bash', script, name, image], env=dict(env, FAIL=''), capture_output=True
+        )
+        assert result.returncode == 1
+        assert pins.read_text() == expected(a, b)
+        assert workspace.read_bytes() == before
+        assert not calls.read_text()
+    for kind in ('missing', 'empty', 'directory'):
+        if kind == 'empty':
+            modal.touch()
+        elif kind == 'directory':
+            modal.unlink()
+            modal.mkdir()
+        activate(b, a, b, rejected=True)
+        activate('rollback', a, b, rejected=True)
+    modal.rmdir()
+    modal.write_text('fixture')
+    pins.write_text(expected(a, reference(PACKAGES[1][1])))
+    activate('rollback', a, reference(PACKAGES[1][1]), rejected=True)
     pins.write_text(expected(a))
     activate('rollback', a, rejected=True)
     activate(reference(PACKAGES[1][1]), a, rejected=True)
@@ -450,8 +573,8 @@ def test_host_failure_stage(tmp_path, handler, failure, compensation_fails, stat
     (release / 'dagster/workspace.yaml').touch()
     (release / 'dagster/workspace.active.yaml').touch()
     (tmp_path / 'backup.env').write_text('fixture')
-    compose = (ROOT / 'deploy/compose.sh').read_text()
-    (release / 'deploy/compose.sh').write_text(compose)
+    (release / 'deploy/compose.sh').write_text(fixture_compose(tmp_path))
+    (tmp_path / f'{LOCATION}-modal.toml').write_text('fixture')
     script = (
         (ROOT / f'deploy/{handler}.sh')
         .read_text()
@@ -680,15 +803,28 @@ def test_runtime_retry_checks_schema_and_repairs_timers(tmp_path):
         (release / 'deploy').mkdir(parents=True)
         (release / 'dagster').mkdir()
         (release / 'deploy/compose.sh').write_text(
-            """compose_for_images() { compose=(docker); }
-write_workspace() { printf 'load_from: []\n'; }
+            fixture_compose(tmp_path)
+            + """
 check_release() {
   printf 'check %s %s\n' "${PWD##*/}" "$*" >> "$TRACE"
   [[ $* == *--retry || ! -e "$STATE/partial" ]]
 }
 """
         )
-    (active / 'images.env').write_text(f'DAGSTER_IMAGE={reference("chronos", "b")}\n')
+        for name in ('workspace', 'workspace.fiscal-pipeline', 'workspace.e4nf6'):
+            (release / 'dagster' / f'{name}.yaml').write_bytes(
+                (ROOT / 'dagster' / f'{name}.yaml').read_bytes()
+            )
+    retained = (
+        f'PREVIOUS_BOX_OFFICE_TRACKING_IMAGE={reference(PACKAGES[2][1], "b")}\n'
+        f'E4NF6_IMAGE={reference(PACKAGES[1][1])}\n'
+        f'PREVIOUS_E4NF6_IMAGE={reference(PACKAGES[1][1], "b")}\n'
+        f'FISCAL_PIPELINE_IMAGE={IMAGE}\n'
+    )
+    (active / 'images.env').write_text(
+        f'DAGSTER_IMAGE={reference("chronos", "b")}\n' + retained
+    )
+    (tmp_path / f'{LOCATION}-modal.toml').write_text('fixture')
     (active / 'revision').write_text('b' * 64 + '\n')
     (tmp_path / 'current').symlink_to(active)
     (tmp_path / 'backup.env').write_text('fixture')
@@ -741,9 +877,27 @@ esac
         )
         return result.returncode
 
+    modal = tmp_path / 'e4nf6-modal.toml'
+    decoy = tmp_path / 'decoy'
+    decoy.mkdir()
+    (decoy / modal.name).write_text('fixture')
+    env['CHRONOS_MODAL_CONFIG_DIR'] = str(decoy)
+    for kind in ('missing', 'empty', 'directory'):
+        if kind == 'empty':
+            modal.touch()
+        elif kind == 'directory':
+            modal.unlink()
+            modal.mkdir()
+        trace.write_text('')
+        assert run(candidate, '') == 1
+        assert (tmp_path / 'current').resolve() == active
+        assert 'docker ' not in trace.read_text()
+    modal.rmdir()
+    modal.write_text('fixture')
+    trace.write_text('')
     assert run(candidate, 'switch') == 83
     assert (tmp_path / 'current').resolve() == active
-    assert trace.read_text().splitlines()[-1] == 'docker stop daemon webserver'
+    assert trace.read_text().splitlines()[-1].endswith(' stop daemon webserver')
     trace.write_text('')
     assert run(candidate, 'timer') == 89
     assert (tmp_path / 'current').resolve() == candidate
@@ -754,8 +908,24 @@ esac
     trace.write_text('')
     assert run(active, '') == 0
     repair = trace.read_text()
-    assert 'instance migrate' not in repair
+    assert (active / 'images.env').read_bytes() == (
+        candidate / 'images.env'
+    ).read_bytes()
+    assert (
+        candidate / 'images.env'
+    ).read_text() == f'DAGSTER_IMAGE={reference("chronos")}\n' + retained
+    assert 'docker ' not in repair
     assert 'is-active --quiet chronos-probe.timer' in repair
+
+    (tmp_path / 'current').unlink()
+    modal.unlink()
+    (tmp_path / f'{LOCATION}-modal.toml').unlink()
+    assert run(active, '') == 0
+    assert (tmp_path / 'current').resolve() == active
+    assert (active / 'dagster/workspace.active.yaml').read_text() == 'load_from: []\n'
+    assert (
+        active / 'images.env'
+    ).read_text() == f'DAGSTER_IMAGE={reference("chronos")}\n'
 
 
 @pytest.mark.parametrize('handler', ['install', 'location'])

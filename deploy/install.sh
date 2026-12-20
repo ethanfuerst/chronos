@@ -18,11 +18,21 @@ fi
 printf 'DAGSTER_IMAGE=%s\n' "$runtime" > images.env
 active=/opt/chronos/current
 previous=$active/images.env
-if [[ -f $previous ]]; then
-  sed -En '/^(PREVIOUS_)?(FISCAL_PIPELINE|E4NF6|BOX_OFFICE_TRACKING)_IMAGE=/p' "$previous" >> images.env
-fi
 # shellcheck source=deploy/compose.sh
 source deploy/compose.sh
+if [[ -f $previous ]]; then
+  keys=()
+  for location in "${locations[@]}"; do
+    keys+=("$(location_image_key "$location")")
+  done
+  pattern=$(IFS="|"; printf "%s" "${keys[*]}")
+  sed -En "/^(PREVIOUS_)?($pattern)=/p" "$previous" >> images.env
+fi
+select_locations images.env
+for location in "${enabled_locations[@]+"${enabled_locations[@]}"}"; do
+  check_modal_config "$location" || exit 1
+done
+
 repair_timers() {
   install -m 0644 deploy/chronos-{cleanup,backup,probe}.{service,timer} /etc/systemd/system/ || return 89
   systemctl daemon-reload || return 89
@@ -58,7 +68,9 @@ compose_for_images images.env
 write_workspace images.env > dagster/workspace.active.yaml || exit 86
 printf '%s\n' "$revision" > revision
 
-install -d -m 0700 /etc/chronos/monitoring/{fiscal-pipeline,e4nf6,box-office-tracking}
+for location in "${locations[@]}"; do
+  install -d -m 0700 "/etc/chronos/monitoring/$location"
+done
 "${compose[@]}" config -q
 "${compose[@]}" pull
 if $retry; then
