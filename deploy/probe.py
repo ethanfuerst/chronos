@@ -154,7 +154,7 @@ def deployment_workspace(pins, reload_name=None):
                 and loaded_repositories(result['data']) == expected
             ):
                 return
-        except (OSError, ValueError, KeyError, ProbeFailure):
+        except (OSError, ValueError, KeyError, ProbeFailure, http.client.HTTPException):
             pass
         if time.monotonic() >= deadline:
             raise ProbeFailure('workspace did not converge to the live repositories')
@@ -195,7 +195,7 @@ def diagnostics():
                     f'Sensor diagnostic: failed evaluation in {location}',
                     file=sys.stderr,
                 )
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
         print('Sensor diagnostic: status unavailable', file=sys.stderr)
 
 
@@ -248,7 +248,14 @@ def main():
     except ProbeFailure as error:
         print(f'Chronos probe: {error}', file=sys.stderr)
         return 1
-    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        subprocess.SubprocessError,
+        http.client.HTTPException,
+    ):
         print(
             'Chronos probe: webserver, workspace or database check failed',
             file=sys.stderr,
@@ -278,6 +285,7 @@ if __name__ == '__main__':
             KeyError,
             ProbeFailure,
             subprocess.SubprocessError,
+            http.client.HTTPException,
         ):
             sys.exit(1)
     else:
