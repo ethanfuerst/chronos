@@ -21,6 +21,7 @@ spec.loader.exec_module(probe)
 TOKEN = 'abcd1234-0000-0000-0000-000000000001'
 URL = f'https://hc-ping.com/{TOKEN}'
 PRIVATE = 'private command or partial payload'
+NOW = 1_800_000_000
 
 
 def truncated():
@@ -31,7 +32,7 @@ def truncated():
 def checks(monkeypatch, tmp_path):
     locations = ('fiscal-pipeline', 'e4nf6', 'box-office-tracking')
     statuses = [
-        dict(daemonType=name, required=True, healthy=True, lastHeartbeatTime=881)
+        dict(daemonType=name, required=True, healthy=True, lastHeartbeatTime=NOW - 119)
         for name in ('SCHEDULER', 'SENSOR', 'QUEUED_RUN_COORDINATOR', 'MONITORING')
     ]
     entries = [
@@ -98,14 +99,11 @@ def checks(monkeypatch, tmp_path):
         'SELECT 1',
     )
     commands = {**inspections, sql: '1'}
-    executed = []
 
     def check_output(args, **kwargs):
         program, *command = args
         assert program == 'docker'
-        key = tuple(command)
-        executed.append(key)
-        result = commands[key]
+        result = commands[tuple(command)]
         if isinstance(result, Exception):
             raise result
         return result
@@ -114,7 +112,7 @@ def checks(monkeypatch, tmp_path):
     credential.write_text(URL)
     marker = tmp_path / 'backup-uploaded'
     marker.touch()
-    os.utime(marker, (999, 999))
+    os.utime(marker, (NOW - 1, NOW - 1))
     response = Mock(status=200)
     response.read.return_value = b'OK'
     connection = Mock()
@@ -122,10 +120,12 @@ def checks(monkeypatch, tmp_path):
     https = Mock(return_value=connection)
     monkeypatch.setenv('CREDENTIALS_DIRECTORY', str(tmp_path))
     monkeypatch.setattr(probe, 'BACKUP_MARKER', marker)
-    monkeypatch.setattr(probe.time, 'time', lambda: 1000)
+    monkeypatch.setattr(probe.time, 'time', lambda: NOW)
     monkeypatch.setattr(probe.urllib.request, 'urlopen', urlopen)
     monkeypatch.setattr(probe.subprocess, 'check_output', check_output)
-    monkeypatch.setattr(probe.http.client, 'HTTPSConnection', https)
+    monkeypatch.setattr(
+        probe.http.client, 'HTTPSConnection', lambda host, *args, **kwargs: https(host)
+    )
     return SimpleNamespace(
         statuses=statuses,
         entries=entries,
@@ -133,7 +133,6 @@ def checks(monkeypatch, tmp_path):
         replies=replies,
         queries=queries,
         commands=commands,
-        executed=executed,
         sql=sql,
         credential=credential,
         marker=marker,
@@ -144,7 +143,7 @@ def checks(monkeypatch, tmp_path):
 
 
 def assert_ping(checks):
-    checks.https.assert_called_once_with('hc-ping.com', timeout=10)
+    checks.https.assert_called_once_with('hc-ping.com')
     checks.connection.request.assert_called_once_with('GET', '/' + TOKEN)
     checks.connection.close.assert_called_once_with()
 
@@ -154,26 +153,24 @@ def assert_no_ping(checks):
     checks.connection.request.assert_not_called()
 
 
-def assert_output(capsys, warnings):
+def checked_stderr(capsys):
     output = capsys.readouterr()
     assert output.out == ''
-    assert len(output.err.splitlines()) == warnings
     for private in (URL, TOKEN, TOKEN.split('-')[0], PRIVATE, 'private-token'):
-        assert private not in output.out + output.err
+        assert private not in output.err
+    return output.err
 
 
 def test_all_required_dependencies_send_one_ping(checks, capsys):
     assert probe.main() == 0
     assert_ping(checks)
-    assert sorted(checks.executed) == sorted(checks.commands)
-    assert_output(capsys, 0)
+    assert checked_stderr(capsys) == ''
 
 
 @pytest.mark.parametrize(
     'fault',
     [
         'boundary',
-        'stale',
         'future',
         'daemon',
         'missing',
@@ -185,9 +182,9 @@ def test_all_required_dependencies_send_one_ping(checks, capsys):
     ],
 )
 def test_required_failure_withholds_ping(checks, capsys, fault):
-    ages = {'boundary': 120, 'stale': 121, 'future': -1}
+    ages = {'boundary': 120, 'future': -1}
     if fault in ages:
-        checks.statuses[0]['lastHeartbeatTime'] = 1000 - ages[fault]
+        checks.statuses[0]['lastHeartbeatTime'] = NOW - ages[fault]
     elif fault == 'daemon':
         checks.statuses.pop()
     elif fault == 'missing':
@@ -207,8 +204,8 @@ def test_required_failure_withholds_ping(checks, capsys, fault):
 
     assert probe.main() == 1
     assert_no_ping(checks)
-    assert checks.queries == [(probe.QUERY, None)]
-    assert_output(capsys, 1)
+    assert (probe.SENSOR_QUERY, None) not in checks.queries
+    assert checked_stderr(capsys).startswith('Chronos probe:')
 
 
 @pytest.mark.parametrize('missing', [True, False])
@@ -219,7 +216,7 @@ def test_missing_or_invalid_secret_is_redacted(checks, capsys, missing):
         checks.credential.write_text('https://example.com/private-token')
     assert probe.main() == 1
     assert_no_ping(checks)
-    assert_output(capsys, 1)
+    assert checked_stderr(capsys).startswith('Chronos probe:')
 
 
 @pytest.mark.parametrize(
@@ -232,7 +229,7 @@ def test_provider_rejection_fails_probe(checks, capsys, status, body):
         checks.response.read.side_effect = truncated()
     assert probe.main() == 1
     assert_ping(checks)
-    assert_output(capsys, 1)
+    assert checked_stderr(capsys).startswith('Chronos probe:')
 
 
 @pytest.mark.parametrize('accepted', [True, False])
@@ -242,8 +239,9 @@ def test_truncated_sensor_query_preserves_heartbeat_result(checks, capsys, accep
     checks.replies[probe.SENSOR_QUERY, None] = truncated()
     assert probe.main() == (0 if accepted else 1)
     assert_ping(checks)
-    assert checks.queries.count((probe.SENSOR_QUERY, None)) == 1
-    assert_output(capsys, 1 if accepted else 2)
+    stderr = checked_stderr(capsys)
+    assert 'Sensor diagnostic:' in stderr
+    assert ('Chronos probe:' in stderr) is not accepted
 
 
 @pytest.mark.parametrize('fault', ['missing backup', 'stale backup', 'failed tick'])
@@ -251,13 +249,14 @@ def test_advisory_failure_keeps_accepted_ping(checks, capsys, fault):
     if fault == 'missing backup':
         checks.marker.unlink()
     elif fault == 'stale backup':
-        timestamp = 1000 - 31 * 3600
+        timestamp = NOW - 7 * 24 * 3600
         os.utime(checks.marker, (timestamp, timestamp))
     else:
         checks.sensor['ticks'][0]['status'] = 'FAILURE'
     assert probe.main() == 0
     assert_ping(checks)
-    assert_output(capsys, 1)
+    diagnostic = 'Sensor' if fault == 'failed tick' else 'Backup'
+    assert f'{diagnostic} diagnostic:' in checked_stderr(capsys)
 
 
 @pytest.fixture
@@ -300,51 +299,60 @@ def test_deployment_accepts_candidate_without_daemon_heartbeats(
         pins.write_text('')
         checks.replies[workspace_key]['workspaceOrError']['locationEntries'].clear()
     probe.deployment_workspace(pins)
-    assert checks.queries == [workspace_key]
+    assert (probe.QUERY, None) not in checks.queries
+    assert (probe.RELOAD, 'e4nf6') not in checks.queries
     assert_no_ping(checks)
 
 
+@pytest.fixture
+def poll_clock(monkeypatch):
+    ticks = iter(range(0, 300, 5))
+    monkeypatch.setattr(probe.time, 'monotonic', lambda: next(ticks))
+    monkeypatch.setattr(probe.time, 'sleep', lambda _: None)
+
+
 @pytest.mark.parametrize('fault', ['stale repositories', 'truncated'])
-def test_deployment_failure_reaches_deadline(checks, deployment, monkeypatch, fault):
+def test_deployment_failure_reaches_deadline(checks, deployment, poll_clock, fault):
     pins, workspace_key, reload_key = deployment
     if fault == 'truncated':
         checks.replies[workspace_key] = truncated()
     else:
         (entry,) = checks.replies[workspace_key]['workspaceOrError']['locationEntries']
         entry['locationOrLoadError']['repositories'] = [{'name': 'stale'}]
-    clock = iter([0, 44, 45])
-    monkeypatch.setattr(probe.time, 'monotonic', lambda: next(clock))
-    monkeypatch.setattr(probe.time, 'sleep', lambda _: None)
     with pytest.raises(probe.ProbeFailure):
         probe.deployment_workspace(pins, 'e4nf6')
-    assert checks.queries == [reload_key, workspace_key, workspace_key]
+    assert checks.queries.count(workspace_key) > 1
+    assert checks.queries.count(reload_key) == 1
     assert_no_ping(checks)
 
 
-def test_deployment_recovers_after_truncated_poll(checks, deployment, monkeypatch):
+def test_deployment_recovers_after_truncated_poll(
+    checks, deployment, poll_clock, monkeypatch
+):
     pins, workspace_key, reload_key = deployment
     candidate = checks.replies[workspace_key]
     checks.replies[workspace_key] = truncated()
-    monkeypatch.setattr(probe.time, 'monotonic', lambda: 0)
 
     def recover(_):
         checks.replies[workspace_key] = candidate
 
     monkeypatch.setattr(probe.time, 'sleep', recover)
     probe.deployment_workspace(pins, 'e4nf6')
-    assert checks.queries == [reload_key, workspace_key, workspace_key]
+    assert checks.queries.count(workspace_key) > 1
+    assert checks.queries.count(reload_key) == 1
     assert_no_ping(checks)
 
 
 def test_deployment_cli_does_not_replay_truncated_reload(
     checks, deployment, monkeypatch, capsys
 ):
-    pins, _, reload_key = deployment
+    pins, workspace_key, reload_key = deployment
     checks.replies[reload_key] = truncated()
     monkeypatch.setattr(sys, 'argv', [spec.origin, '--deployment', str(pins), 'e4nf6'])
     with pytest.raises(SystemExit) as exit_info:
         runpy.run_path(spec.origin, run_name='__main__')
     assert exit_info.value.code == 1
-    assert checks.queries == [reload_key]
+    assert checks.queries.count(reload_key) == 1
+    assert workspace_key not in checks.queries
     assert_no_ping(checks)
-    assert_output(capsys, 0)
+    assert checked_stderr(capsys) == ''

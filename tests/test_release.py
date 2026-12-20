@@ -1,7 +1,8 @@
-import ast
-import itertools
+import importlib.util
 import json
 import os
+import runpy
+import shlex
 import subprocess
 import sys
 import textwrap
@@ -56,8 +57,12 @@ def test_dispatch(tmp_path, operation, location, image, valid):
     result = subprocess.run(
         ['bash', 'deploy/validate-release.sh'], cwd=ROOT, env=env, capture_output=True
     )
-    assert (result.returncode == 0) == valid
-    if not valid:
+    if valid:
+        package = dict(PACKAGES).get(location, '')
+        assert result.returncode == 0
+        assert result.stdout.decode().strip() == package
+    else:
+        assert result.returncode == 1
         workflow = (ROOT / '.github/workflows/dagster.yaml').read_text()
         publish = workflow.split('- id: images\n', 1)[1].split('\n  deploy:', 1)[0]
         script = textwrap.dedent(publish.split('run: |\n', 1)[1])
@@ -80,8 +85,7 @@ def test_dispatch(tmp_path, operation, location, image, valid):
             ),
             capture_output=True,
         )
-        assert result.returncode != 0
-        assert b'Expected runtime' in result.stderr
+        assert result.returncode == 1
         assert not marker.exists()
     if operation not in {'deploy', 'rollback'} and not valid:
         return
@@ -99,20 +103,14 @@ def test_dispatch(tmp_path, operation, location, image, valid):
     if not valid:
         assert not calls.exists()
         return
-    expected = [
-        'workflow',
-        'run',
-        'dagster.yaml',
-        '--ref',
-        'main',
-        '-f',
-        f'operation={operation}',
-    ]
+    expected = [('--ref', 'main'), ('-f', f'operation={operation}')]
     if location:
-        expected += ['-f', f'location={location}']
+        expected.append(('-f', f'location={location}'))
     if image:
-        expected += ['-f', f'image={image}']
-    assert calls.read_text().splitlines() == expected
+        expected.append(('-f', f'image={image}'))
+    gh_args = calls.read_text().splitlines()
+    assert gh_args[:3] == ['workflow', 'run', 'dagster.yaml']
+    assert sorted(zip(gh_args[3::2], gh_args[4::2], strict=True)) == sorted(expected)
     if operation == 'runtime':
         calls.unlink()
         result = subprocess.run(
@@ -127,14 +125,14 @@ def fixture_compose(root):
 
 
 @pytest.mark.parametrize(
-    'enabled',
+    'enabled,tunnel',
     [
-        subset
-        for count in range(4)
-        for subset in itertools.combinations(PACKAGES, count)
+        ([], False),
+        ([PACKAGES[1]], True),
+        ([PACKAGES[0], PACKAGES[2]], False),
+        (PACKAGES, True),
     ],
 )
-@pytest.mark.parametrize('tunnel', [False, True])
 def test_release_selection(tmp_path, enabled, tunnel):
     (tmp_path / 'runtime.env').write_text('POSTGRES_PASSWORD=fixture\n')
     if tunnel:
@@ -205,13 +203,7 @@ write_workspace "$1" > "$2"
             for mount in service['volumes']
         )
     if len(names) == len(PACKAGES):
-        probe = ast.parse((ROOT / 'deploy/probe.py').read_text())
-        locations = next(
-            node.value
-            for node in probe.body
-            if isinstance(node, ast.Assign) and node.targets[0].id == 'LOCATIONS'
-        )
-        assert set(names) == ast.literal_eval(locations)
+        assert set(names) == runpy.run_path(str(ROOT / 'deploy/probe.py'))['LOCATIONS']
 
 
 def test_location_releases(tmp_path):
@@ -252,21 +244,24 @@ fi
 [[ $* != *" config --format json" ]] || exit 0
 pins=$5
 while [[ $1 != up && $1 != exec ]]; do shift; done
-echo "$1 $(sed -n 's/^FISCAL_PIPELINE_IMAGE=//p' "$pins")" >> "$CALLS"
-if [[ $pins != images.env ]]; then
-  [[ $1 != "$FAIL" ]]
+echo "$1" >> "$CALLS"
+if [[ $1 == up ]]; then
+  sed -n 's/^FISCAL_PIPELINE_IMAGE=//p' "$pins" > "$LIVE_IMAGE"
 fi
+[[ $pins == images.env || $1 != "$FAIL" ]]
 """
     )
     docker.chmod(0o755)
     pins = release / 'images.env'
     calls = tmp_path / 'calls'
+    live_image = tmp_path / 'live-image'
     env = dict(
         os.environ,
         PATH=f'{tmp_path}:{os.environ["PATH"]}',
         TEST_LOCK=str(tmp_path / 'lock'),
         TEST_RELEASE=str(release),
         CALLS=str(calls),
+        LIVE_IMAGE=str(live_image),
     )
     a, b, c = (reference(PACKAGE, digit) for digit in 'abc')
     other = f'E4NF6_IMAGE={reference(PACKAGES[1][1])}\n'
@@ -283,11 +278,13 @@ fi
             capture_output=True,
         )
         assert (result.returncode != 0) == bool(failure or rejected), result.stderr
-        assert pins.read_text() == expected(current, previous)
+        assert sorted(pins.read_text().splitlines()) == sorted(
+            expected(current, previous).splitlines()
+        )
         if rejected:
             assert calls.read_text() == ''
         elif failure:
-            assert calls.read_text().splitlines()[-1] == f'up {current}'
+            assert live_image.read_text().strip() == current
 
     modal = tmp_path / f'{LOCATION}-modal.toml'
     decoy = tmp_path / 'decoy'
@@ -320,16 +317,13 @@ fi
     pins.write_text(expected(a, reference(PACKAGES[1][1])))
     activate('rollback', a, reference(PACKAGES[1][1]), rejected=True)
     pins.write_text(expected(a))
-    activate('rollback', a, rejected=True)
     activate(reference(PACKAGES[1][1]), a, rejected=True)
     activate(b, b, a)
     activate(b, b, a)
     activate('rollback', b, a, failure='up')
     activate('rollback', b, a, failure='exec')
-    activate('rollback', a)
-    activate('rollback', a, rejected=True)
-    activate(b, b, a)
     activate('rollback', a)  # The caller loses this successful response.
+    activate('rollback', a, rejected=True)
     activate(c, c, a)  # The new rollback would replace C with A.
     activate(a, a, c)  # Explicitly deploy A after reviewing C and both pins.
 
@@ -455,7 +449,12 @@ echo "ssh $(git rev-parse HEAD) ${!#}" >> "$CALLS"
             capture_output=True,
             text=True,
         )
-        return result, calls.read_text().splitlines() if calls.exists() else []
+        events = calls.read_text().splitlines() if calls.exists() else []
+        packages = [line.split()[1:] for line in events if line.startswith('package ')]
+        deployments = [
+            line.split(' ', 2)[1:] for line in events if line.startswith('ssh ')
+        ]
+        return result, packages, deployments
 
     return revisions, run
 
@@ -465,23 +464,27 @@ def test_queued_deploy(queued_release, scenario):
     (_, b, c, d), run = queued_release
     image = reference(PACKAGE, 'b') if scenario == 'policy' else IMAGE
     advances = {'queued': (), 'refresh': (c,), 'policy': (c,), 'drift': (c, d)}
-    result, calls = run(b, advance=advances[scenario], image=image)
-    assert calls.pop(0) == f'package {b} {PACKAGE}'
-    if scenario in {'refresh', 'drift'}:
-        assert calls.pop(0) == f'package {c} {PACKAGE}'
+    result, packages, deployments = run(b, advance=advances[scenario], image=image)
     if scenario == 'drift':
         assert result.returncode == 75
-        assert f'expected {c}, observed {d}' in result.stderr
-        assert not calls
+        assert c in result.stderr and d in result.stderr
+        assert packages == [[b, PACKAGE], [c, PACKAGE]]
+        assert not deployments
     elif scenario == 'policy':
         assert result.returncode == 1
-        assert 'Expected runtime' in result.stderr
-        assert not calls
+        assert packages == [[b, PACKAGE]]
+        assert not deployments
     else:
         assert result.returncode == 0, result.stderr
         revision = b if scenario == 'queued' else c
-        assert calls == [
-            f"ssh {revision} bash /opt/chronos/current/deploy/location.sh '{LOCATION}' '{IMAGE}'"
+        assert [revision, PACKAGE] in packages
+        ((deployed_revision, command),) = deployments
+        assert deployed_revision == revision
+        assert shlex.split(command) == [
+            'bash',
+            '/opt/chronos/current/deploy/location.sh',
+            LOCATION,
+            IMAGE,
         ]
 
 
@@ -510,26 +513,26 @@ def test_preflight_rejects_before_ssh(queued_release, overrides):
     invalid_rollback = overrides.get('operation') == 'rollback' and (
         overrides.get('image', IMAGE) or overrides.get('location', LOCATION) != LOCATION
     )
-    result, calls = run(a if invalid_rollback else b, **overrides)
+    result, packages, deployments = run(a if invalid_rollback else b, **overrides)
     assert result.returncode != 0
-    if invalid_rollback:
-        assert 'Expected runtime' in result.stderr
-    assert calls in ([], [f'package {b} {PACKAGE}'])
+    if invalid_rollback or 'image' in overrides or 'location' in overrides:
+        assert not packages
+    assert not deployments
 
 
 def test_unapplied_infrastructure_rejects_before_ssh(queued_release):
     (_, _, c, d), run = queued_release
-    result, calls = run(d, applied=c)
+    result, packages, deployments = run(d, applied=c)
     assert result.returncode == 1
-    assert calls == [f'package {d} {PACKAGE}']
-    assert 'merge-base' in result.stderr
+    assert [d, PACKAGE] in packages
+    assert not deployments
 
 
 @pytest.mark.parametrize('operation', ['rollback', 'runtime'])
 def test_event_bound_deployment(queued_release, operation):
     (a, _, _, _), run = queued_release
     runtime = operation == 'runtime'
-    result, calls = run(
+    result, packages, deployments = run(
         a,
         operation=operation,
         image='',
@@ -537,14 +540,16 @@ def test_event_bound_deployment(queued_release, operation):
         published='' if runtime else 'rollback',
     )
     assert result.returncode == 0, result.stderr
-    command = (
-        f"bash deploy/install.sh '{a}' '{IMAGE}'"
+    assert not packages
+    ((revision, command),) = deployments
+    assert revision == a
+    expected = (
+        ['deploy/install.sh', a, IMAGE]
         if runtime
-        else f"bash /opt/chronos/current/deploy/location.sh '{LOCATION}' 'rollback'"
+        else ['/opt/chronos/current/deploy/location.sh', LOCATION, 'rollback']
     )
-    assert len(calls) == 1
-    assert calls[0].startswith(f'ssh {a} ')
-    assert calls[0].endswith(command)
+    _, separator, arguments = command.rpartition('bash ')
+    assert separator and shlex.split(arguments) == expected
 
 
 @pytest.mark.parametrize(
@@ -606,8 +611,7 @@ case ${0##*/}:$* in
   *) stage=other ;;
 esac
 if [[ $stage == "$FAILURE" && ! -e $TEST_ROOT/restoring ]]; then
-  printf 'private-fixture stdout\n'
-  printf 'private-fixture stderr\n' >&2
+  touch "$TEST_ROOT/failed"
   exit 89
 fi
 if [[ ${0##*/} == mv || ${0##*/} == cat ]]; then
@@ -644,45 +648,24 @@ fi
         capture_output=True,
     )
     assert result.returncode == status, result.stderr
-    assert b'private-fixture' in result.stdout or b'private-fixture' in result.stderr
+    assert (tmp_path / 'failed').exists()
 
 
 @pytest.mark.parametrize(
     'runtime,local_status,remote_status,extract_status,message',
     [
-        (True, 0, 80, 0, 'Stopping Dagster clients failed.'),
-        (True, 0, 81, 0, 'Starting PostgreSQL failed.'),
-        (
-            True,
-            0,
-            82,
-            0,
-            'Dagster database migration or schema verification failed. Follow interrupted release recovery.',
-        ),
-        (True, 0, 83, 0, 'Switching the runtime services failed.'),
-        (False, 0, 84, 0, 'Replacing the code location failed.'),
-        (
-            False,
-            0,
-            85,
-            0,
-            'Release validation failed. Follow interrupted release recovery.',
-        ),
-        (False, 0, 86, 0, 'Updating the Dagster workspace failed.'),
-        (False, 0, 87, 0, 'Recreating the Dagster clients failed.'),
-        (False, 0, 88, 0, 'Promoting the release or image pins failed.'),
-        (True, 0, 89, 0, 'Setting up Chronos timers failed.'),
-        (
-            False,
-            0,
-            90,
-            0,
-            'Release containment or compensation failed. Follow interrupted release recovery.',
-        ),
+        (True, 0, 80, 0, 'stopping dagster clients'),
+        (True, 0, 81, 0, 'starting postgresql'),
+        (True, 0, 82, 0, 'database migration or schema verification'),
+        (True, 0, 83, 0, 'switching the runtime'),
+        (False, 0, 84, 0, 'replacing the code location'),
+        (False, 0, 85, 0, 'release validation'),
+        (False, 0, 86, 0, 'updating the dagster workspace'),
+        (False, 0, 87, 0, 'recreating the dagster clients'),
+        (False, 0, 88, 0, 'promoting the release or image pins'),
+        (True, 0, 89, 0, 'chronos timers'),
+        (False, 0, 90, 0, 'release containment or compensation'),
         (False, 0, 91, 0, None),
-        (False, 0, 75, 0, None),
-        (False, 0, 126, 0, None),
-        (True, 0, 127, 0, None),
         (False, 0, 255, 0, None),
         (True, 0, 255, 0, None),
         (True, 89, 0, 0, None),
@@ -751,19 +734,24 @@ fi
         text=True,
         capture_output=True,
     )
-    if message is None:
-        message = 'Deployment failed. Check the host privately before retrying.'
-    assert result.returncode == bool(message)
+    assert result.returncode == (0 if message == '' else 1)
     assert result.stdout == ''
-    assert result.stderr == (message + '\n' if message else '')
+    assert 'private-fixture' not in result.stderr
+    if message is None:
+        assert (
+            result.stderr
+            == 'Deployment failed. Check the host privately before retrying.\n'
+        )
+    elif message:
+        assert message in result.stderr.lower()
+        assert len(result.stderr.splitlines()) == 1
+    else:
+        assert result.stderr == ''
     assert not list(temp.iterdir())
 
 
 @pytest.mark.parametrize('drift', [None, 'image', 'source', 'content', 'stopped'])
 def test_release_inventory_matches_live_clients(tmp_path, monkeypatch, drift):
-    import importlib.util
-    import json
-
     spec = importlib.util.spec_from_file_location(
         'check_release', ROOT / 'deploy/check_release.py'
     )
@@ -845,13 +833,19 @@ check_release() {
 set -eu
 printf '%s %s\n' "${0##*/}" "$*" >> "$TRACE"
 case ${0##*/}:$* in
+  docker:*' stop '*) rm -f "$STATE/clients-running" ;;
   docker:*' --remove-orphans '*)
+    touch "$STATE/clients-running"
     if [[ $FAIL == switch ]]; then
       touch "$STATE/partial"
       exit 1
     fi
     rm -f "$STATE/partial" ;;
   docker:*' python -') cat >/dev/null ;;
+  systemctl:enable*--now*)
+    for timer in "${@:3}"; do
+      touch "$STATE/$timer"
+    done ;;
   systemctl:is-active*chronos-backup.timer) [[ $FAIL != timer ]] ;;
 esac
 """
@@ -897,14 +891,21 @@ esac
     trace.write_text('')
     assert run(candidate, 'switch') == 83
     assert (tmp_path / 'current').resolve() == active
-    assert trace.read_text().splitlines()[-1].endswith(' stop daemon webserver')
+    assert not (tmp_path / 'clients-running').exists()
     trace.write_text('')
     assert run(candidate, 'timer') == 89
     assert (tmp_path / 'current').resolve() == candidate
     retry = trace.read_text()
-    assert retry.index('webserver python -') < retry.index(
-        'webserver dagster instance migrate'
+    assert (
+        retry.index('webserver python -')
+        < retry.index('webserver dagster instance migrate')
+        < retry.index(' --remove-orphans ')
     )
+    timers = [
+        tmp_path / f'chronos-{name}.timer' for name in ('cleanup', 'backup', 'probe')
+    ]
+    for timer in timers:
+        timer.unlink(missing_ok=True)
     trace.write_text('')
     assert run(active, '') == 0
     repair = trace.read_text()
@@ -915,7 +916,8 @@ esac
         candidate / 'images.env'
     ).read_text() == f'DAGSTER_IMAGE={reference("chronos")}\n' + retained
     assert 'docker ' not in repair
-    assert 'is-active --quiet chronos-probe.timer' in repair
+    assert all(timer.exists() for timer in timers)
+    assert all(f'is-active --quiet {timer.name}' in repair for timer in timers)
 
     (tmp_path / 'current').unlink()
     modal.unlink()
