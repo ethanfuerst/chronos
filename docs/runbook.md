@@ -28,7 +28,7 @@ Chronos alerts through two independent paths so neither a failed pipeline nor a 
 
 Save the UUID-based Healthchecks.io ping URL in root-owned `/etc/chronos/heartbeat-url` (mode `0600`) and each location's Resend/heartbeat settings in `/etc/chronos/monitoring/<location>/notifications.json` (mode `0600`, mounted read-only at `/run/chronos/monitoring/notifications.json`). `chronos-probe.service` writes backup upload age (>30 h) and failed sensor evaluations to the journal separately from heartbeat delivery.
 
-1. Run `make status` and `make logs` with `CHRONOS_HOST` set to the private SSH alias. If unreachable, check the Droplet and Tailscale dashboards.
+1. Retrieve the approved SSH command from the `startup-command` field in 1Password. Use its target and identity to configure a local SSH alias in `~/.ssh/config`, then run `CHRONOS_HOST=your-private-alias make status` or `CHRONOS_HOST=your-private-alias make logs`. For direct remote commands, reuse the SSH options from `startup-command` and remove `-N` and the `-L` forwarding argument. Keep strict host-key checking enabled. If unreachable, check the Droplet and Tailscale dashboards.
 2. Inspect `systemctl status chronos-probe.timer` and `journalctl -u chronos-probe.service --since '15 min ago'`. Fix named dependencies before running `systemctl start chronos-probe.service` to retest.
 3. Open Dagster over your private SSH tunnel (`http://localhost:3000`) and verify all three locations, all nine schedules, recent ticks, active runs, and read-only output check metadata.
 4. Check host capacity with `uptime`, `free -m`, `df -h /`, `docker stats --no-stream`, and `docker exec chronos-postgres-1 psql -XAtw -U dagster -c 'SELECT pg_database_size(current_database())'`.
