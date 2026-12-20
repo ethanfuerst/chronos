@@ -9,7 +9,7 @@
 | 1Password | Operator copies of credentials, SSH details and backend settings. |
 | GitHub | A ruleset for `main` and two deployment environments, `terraform-production` and `terraform-destructive`. Each holds its own API token and uses the same state backend. |
 | Tailscale | A private network for the operator workstation and the host. The host joins after its first boot. |
-| Cloudflare | DNS zone, remotely managed Tunnel, and Zero Trust Access application with OAuth identity provider and single-user allowlist for authenticated browser access to Dagster (Free tiers, $0/month). |
+| Cloudflare | DNS zone, remotely managed Tunnel, and Zero Trust Access application with OAuth identity provider and single-user allowlist for authenticated browser access to Dagster. |
 
 ## Managed by Terraform
 
@@ -26,3 +26,9 @@ The [Terraform configuration](../infra/main.tf) defines three DigitalOcean resou
 ## Deployment and recovery
 
 [GitHub Actions](../.github/workflows/terraform.yaml) runs Terraform when infrastructure changes reach `main`. Routine runs apply the inspected plan automatically. Deletions and replacements require a separate manual run with a reviewed commit and action digest. [Terraform review and recovery](terraform-recovery.md) covers destructive changes and failed applies.
+
+## Operating costs and capacity
+
+Budget about $14.40/month for the Droplet and weekly host backups, excluding variable Spaces and Modal usage. Monitoring, alerts and gateway access used free tiers at rollout. Confirm actual charges against provider invoices.
+
+The 2026-12-14 UTC production snapshot showed about 778 MiB available memory and 39 GiB free disk with six healthy containers. Check current utilization before changing capacity and use the [queue drill results](runbook.md#queue-verification) when reviewing worker concurrency. See [database backup and restore](operations.md#database-backup-and-restore) for backup cadence and retention.

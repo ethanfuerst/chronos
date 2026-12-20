@@ -20,7 +20,7 @@ python3 terraform-plan-gate.py digest "$private_dir/review.json"
 git rev-parse HEAD
 ```
 
-Dispatch **Terraform** on `main` with `destructive-apply`, the reviewed commit, and the action digest. Approve the job in the `terraform-destructive` environment after confirming its dispatch inputs. If the job rejects the revision or actions, review a fresh plan and approve a new dispatch. The workflow regenerates the plan and applies the saved file from that job.
+**Destructive apply:** This can delete or replace infrastructure. Dispatch **Terraform** on `main` with `destructive-apply`, the reviewed commit, and the action digest. Approve the job in the `terraform-destructive` environment after confirming its dispatch inputs. If the job rejects the revision or actions, review a fresh plan and approve a new dispatch. The workflow regenerates the plan and applies the saved file from that job.
 
 ## Recover from a failed or canceled apply
 
