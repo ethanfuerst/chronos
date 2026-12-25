@@ -47,7 +47,9 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     healthcheck:
       test: ["CMD", "dagster-daemon", "liveness-check"]
-      interval: 30s
+      interval: 120s
+      start_period: 60s
+      start_interval: 5s
       timeout: 20s
       retries: 5
 

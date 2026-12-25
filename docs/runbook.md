@@ -21,6 +21,12 @@ Save the UUID-based Healthchecks.io ping URL in root-owned `/etc/chronos/heartbe
 3. Open Dagster over your private SSH tunnel (`http://localhost:3000`) and verify all three locations, the expected schedules, recent ticks, active runs, and read-only output check metadata.
 4. Check host capacity with `uptime`, `free -m`, `df -h /`, `docker stats --no-stream`, and `docker exec chronos-postgres-1 psql -XAtw -U dagster -c 'SELECT pg_database_size(current_database())'`.
 
+### Verify health checks after a runtime release
+
+- Run `docker inspect -f '{{.Name}} {{.State.Health.Status}} {{range .State.Health.Log}}{{.Start}}={{.ExitCode}} {{end}}' chronos-{daemon,fiscal-pipeline,e4nf6,box-office-tracking}-1`. Expect healthy containers and recent zero exits. Each location checks `DagsterApi` on `localhost:4000` every 30 seconds. Only `SERVING` passes. The RPC deadline is 5 seconds and Docker allows 15 seconds for the process.
+- The daemon runs its liveness check every 5 seconds during the first minute until healthy, then every 120 seconds. Five consecutive failures can take over ten minutes to mark it unhealthy. Check the five-minute infrastructure probe separately. It rejects required heartbeats aged 120 seconds or more. Verify fresh heartbeats and loaded definitions even if Docker reports healthy.
+- If a check regresses, compare its recent exits with [host triage](#chronos-heartbeat-and-host-triage). For a failed promotion follow [release recovery](operations.md#recover-an-interrupted-release). For a promoted regression, revert the affected Compose changes through a reviewed PR and verify the main Dagster deployment restores the prior checks. Confirm all locations load and the next scheduled probe succeeds.
+
 ## Run watchdog, queue, and selective repair
 
 - **Watchdog:** Dagster marks runs stuck in `STARTING` for 5 minutes as failed, polls active workers every 30 seconds, disables automatic resume (`max_resume_run_attempts: 0`), and enforces a 150-hour global fallback with per-job `dagster/max_runtime` overrides.
