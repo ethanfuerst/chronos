@@ -1,5 +1,5 @@
 [Unit]
-Description=Remove expired Dagster compute logs
+Description=Remove expired Dagster compute logs and run workers
 After=docker.service
 Requires=docker.service
 
