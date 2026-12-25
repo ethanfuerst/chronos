@@ -5,7 +5,18 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       DAGSTER_NETWORK: ${COMPOSE_PROJECT_NAME}_default
     healthcheck:
-      test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import grpc
+          from grpc_health.v1 import health_pb2, health_pb2_grpc
+
+          request = health_pb2.HealthCheckRequest(service="DagsterApi")
+          with grpc.insecure_channel("localhost:4000") as channel:
+              response = health_pb2_grpc.HealthStub(channel).Check(request, timeout=5)
+          raise SystemExit(response.status != health_pb2.HealthCheckResponse.SERVING)
       interval: 30s
       timeout: 15s
       retries: 5
