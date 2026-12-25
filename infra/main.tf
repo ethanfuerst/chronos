@@ -49,7 +49,7 @@ resource "digitalocean_droplet" "chronos" {
   name       = "chronos"
   image      = "ubuntu-24-04-x64"
   region     = var.region
-  size       = "s-1vcpu-2gb"
+  size       = "s-2vcpu-4gb"
   ssh_keys   = [var.ssh_key_fingerprint]
   tags       = [digitalocean_tag.chronos.name]
   backups    = true

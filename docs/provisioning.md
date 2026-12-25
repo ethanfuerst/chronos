@@ -17,7 +17,7 @@ The [Terraform configuration](../infra/main.tf) defines three DigitalOcean resou
 
 | Resource | Configuration |
 | --- | --- |
-| Droplet | Ubuntu 24.04 LTS, Basic, 1 vCPU, 2 GB RAM, monitoring and weekly backups. |
+| Droplet | Ubuntu 24.04 LTS, Basic, 2 vCPUs, 4 GiB RAM, 80 GiB SSD, monitoring and weekly backups. |
 | Firewall | Blocks all public inbound connections. Operators use OpenSSH over Tailscale. |
 | Tag | Associates the Droplet with the firewall. |
 
@@ -29,6 +29,6 @@ The [Terraform configuration](../infra/main.tf) defines three DigitalOcean resou
 
 ## Operating costs and capacity
 
-Budget about $14.40/month for the Droplet and weekly host backups, excluding variable Spaces and Modal usage. Monitoring, alerts and gateway access used free tiers at rollout. Confirm actual charges against provider invoices.
+Budget about $28.80/month for the Droplet and weekly host backups, excluding variable Spaces and Modal usage. Monitoring, alerts and gateway access used free tiers at rollout. Confirm actual charges against provider invoices.
 
 The 2026-12-14 UTC production snapshot showed about 778 MiB available memory and 39 GiB free disk with six healthy containers. Check current utilization before changing capacity and use the [queue drill results](runbook.md#queue-verification) when reviewing worker concurrency. See [database backup and restore](operations.md#database-backup-and-restore) for backup cadence and retention.
