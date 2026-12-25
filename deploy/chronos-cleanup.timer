@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily Dagster compute log cleanup
+Description=Daily Dagster compute log and run worker cleanup
 
 [Timer]
 OnCalendar=daily
